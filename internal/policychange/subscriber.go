@@ -10,6 +10,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -51,25 +52,33 @@ func Start(url string, evictors []Evictor) (*Subscriber, error) {
 	if url == "" {
 		return nil, nil
 	}
-	catchUp := func(*nats.Conn) {
+	clearAll := func() {
 		log.Printf("INFO: policy-change subscriber connected; evicting every cached project, events may have been missed")
 		for _, evictor := range evictors {
 			evictor.EvictAll()
 		}
 	}
+	// The first connection clears once, and Start does not return until it has:
+	// a clear-out landing later would drop what the first requests cached.
+	var first sync.Once
+	firstConnection := func(*nats.Conn) { first.Do(clearAll) }
+	reconnected := func(*nats.Conn) { clearAll() }
 	conn, err := nats.Connect(url,
 		nats.Name("excalibase-auth"),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(reconnectWait),
-		nats.ConnectHandler(catchUp),
-		nats.ReconnectHandler(catchUp),
+		nats.ConnectHandler(firstConnection),
+		nats.ReconnectHandler(reconnected),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			log.Printf("WARN: policy-change subscriber disconnected: %v", err)
 		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("nats connect: %w", err)
+	}
+	if conn.IsConnected() {
+		firstConnection(conn)
 	}
 	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) { handle(evictors, msg.Subject, msg.Data) }); err != nil {
 		conn.Close()

@@ -155,3 +155,23 @@ func TestWithoutAnAddressThereIsNoSubscriber(t *testing.T) {
 	}
 	subscriber.Close() // a nil subscriber closes safely
 }
+
+// The clear-out for events missed before the first connection must be done when
+// Start returns: one that lands later would drop what the first requests cached.
+func TestStartHasClearedEveryCacheWhenItReturnsConnected(t *testing.T) {
+	server := natsfake.Start(t)
+	evictor := &recordingEvictor{}
+	subscriber, err := Start(server.URL(), []Evictor{evictor})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(subscriber.Close)
+
+	if _, all := evictor.snapshot(); all != 1 {
+		t.Fatalf("EvictAll ran %d times by the time Start returned, want exactly 1", all)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, all := evictor.snapshot(); all != 1 {
+		t.Fatalf("the connect callback cleared again: EvictAll ran %d times", all)
+	}
+}
