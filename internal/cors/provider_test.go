@@ -191,3 +191,62 @@ func TestResolveReturnsACopyCallersCannotMutate(t *testing.T) {
 		t.Errorf("cache was mutated through a returned slice: %v", second)
 	}
 }
+
+// A provider that failed to refresh keeps serving the last list, which for a
+// suspended project would be forever: an eviction drops it, so the next read
+// fails closed (EXC-845).
+func TestEvictDropsTheListSoASuspendedProjectIsNotServedFromTheLastGoodCopy(t *testing.T) {
+	stub := &provisioningStub{status: http.StatusOK, body: `{"corsAllowedOrigins":["https://shop.example.com"]}`}
+	srv := stub.serve(t)
+	provider := newProvider(srv.URL, &clock{now: time.Unix(0, 0)})
+	if _, err := provider.Resolve(context.Background(), "proj-1"); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	stub.status = http.StatusNotFound
+	provider.Evict("proj-1")
+
+	if _, err := provider.Resolve(context.Background(), "proj-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable: the evicted list was served", err)
+	}
+}
+
+func TestEvictAllDropsEveryList(t *testing.T) {
+	stub := &provisioningStub{status: http.StatusOK, body: `{"corsAllowedOrigins":["https://shop.example.com"]}`}
+	srv := stub.serve(t)
+	provider := newProvider(srv.URL, &clock{now: time.Unix(0, 0)})
+	for _, id := range []string{"proj-1", "proj-2"} {
+		if _, err := provider.Resolve(context.Background(), id); err != nil {
+			t.Fatalf("Resolve %s: %v", id, err)
+		}
+	}
+	stub.status = http.StatusNotFound
+	provider.EvictAll()
+	for _, id := range []string{"proj-1", "proj-2"} {
+		if _, err := provider.Resolve(context.Background(), id); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("%s: err = %v, want ErrUnavailable", id, err)
+		}
+	}
+}
+
+func TestAListFetchedAcrossAnEvictionIsNotCached(t *testing.T) {
+	var provider *ProvisioningProvider
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			provider.Evict("proj-1")
+			_, _ = w.Write([]byte(`{"corsAllowedOrigins":["https://shop.example.com"]}`))
+			return
+		}
+		http.NotFound(w, nil)
+	}))
+	t.Cleanup(srv.Close)
+	provider = newProvider(srv.URL, &clock{now: time.Unix(0, 0)})
+
+	if _, err := provider.Resolve(context.Background(), "proj-1"); err != nil {
+		t.Fatalf("the racing request still gets its answer: %v", err)
+	}
+	if _, err := provider.Resolve(context.Background(), "proj-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable: the list read before the eviction was cached", err)
+	}
+}

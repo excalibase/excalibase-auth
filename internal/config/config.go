@@ -37,6 +37,9 @@ type Config struct {
 	// sizes it from the container's CPU and memory.
 	PasswordHashConcurrency int
 	RequestMetrics          RequestMetrics
+	// NatsURL is the bus the control plane announces project changes on; blank
+	// leaves the cache TTLs as the only bound on how long a suspended project is served.
+	NatsURL string
 	// GuestInactiveDays is how long a guest account may go unused before it is deleted.
 	GuestInactiveDays int
 	Hooks             Hooks
@@ -112,6 +115,7 @@ func Load() Config {
 
 		PasswordHashConcurrency: hashConcurrency(),
 		RequestMetrics:          loadRequestMetrics(),
+		NatsURL:                 strings.TrimSpace(os.Getenv("NATS_URL")),
 		GuestInactiveDays:       guestInactiveDays(),
 		Hooks:                   loadHooks(),
 	}

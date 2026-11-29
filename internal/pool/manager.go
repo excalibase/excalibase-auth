@@ -95,6 +95,9 @@ type Manager struct {
 	mysqlOpener     func(config *mysql.Config) (store.Store, error)
 	sslMode         string
 	now             func() time.Time // clock for the project-info cache
+	// evictions counts Evict and EvictAll calls: a read that began before one
+	// must not be cached after it (see evict.go).
+	evictions uint64
 }
 
 // defaultTenantSSLMode: tenant logins are client-certificate only (EXC-410),
@@ -159,14 +162,22 @@ func openMySQLStore(config *mysql.Config) (store.Store, error) {
 func (m *Manager) GetStore(ctx context.Context, orgSlug, projectID string) (store.Store, error) {
 	m.mu.RLock()
 	entry, ok := m.pools[projectID]
-	fresh := ok && time.Since(entry.createdAt) < m.ttl
+	var age time.Duration
+	if ok {
+		age = m.now().Sub(entry.createdAt)
+	}
 	m.mu.RUnlock()
 
-	if fresh {
+	if ok && age < m.ttl {
 		return entry.store, nil
 	}
 
-	return m.createStore(ctx, orgSlug, projectID)
+	opened, err := m.createStore(ctx, orgSlug, projectID)
+	if err != nil && ok && m.mayServeStale(projectID, entry, err) {
+		log.Printf("WARN: provisioning is unavailable; keeping the open store of %s (last read %s ago): %v", projectID, age.Round(time.Second), err)
+		return entry.store, nil
+	}
+	return opened, err
 }
 
 // Serves reports whether a store for the project is open: the vault knew it.
@@ -176,7 +187,7 @@ func (m *Manager) OpenStores() map[string]store.Store {
 	defer m.mu.RUnlock()
 	open := make(map[string]store.Store, len(m.pools))
 	for projectID, entry := range m.pools {
-		if time.Since(entry.createdAt) < m.ttl {
+		if m.now().Sub(entry.createdAt) < m.ttl {
 			open[projectID] = entry.store
 		}
 	}
@@ -191,10 +202,24 @@ func (m *Manager) Serves(projectID string) bool {
 }
 
 func (m *Manager) createStore(ctx context.Context, orgSlug, projectID string) (store.Store, error) {
+	for range maxEvictedReads {
+		opened, evicted, err := m.createStoreOnce(ctx, orgSlug, projectID)
+		if !evicted {
+			return opened, err
+		}
+	}
+	return nil, fmt.Errorf("create store for %s: %w", projectID, errEvictedWhileReading)
+}
+
+// createStoreOnce reports evicted when the project was evicted while its
+// credentials were read: what it read may predate a suspension, so it is
+// discarded and the caller reads again.
+func (m *Manager) createStoreOnce(ctx context.Context, orgSlug, projectID string) (store.Store, bool, error) {
+	seen := m.evictionCount()
 	record, err := m.fetchCredentials(ctx, orgSlug, projectID)
 	if err != nil {
 		log.Printf("ERROR: fetch credentials for %s: %v", projectID, err)
-		return nil, fmt.Errorf("fetch credentials: %w", err)
+		return nil, false, fmt.Errorf("fetch credentials: %w", err)
 	}
 
 	log.Printf("INFO: got credentials for %s: host=%s port=%s user=%s db=%s",
@@ -202,24 +227,29 @@ func (m *Manager) createStore(ctx context.Context, orgSlug, projectID string) (s
 
 	fingerprint := record.fingerprint()
 	if existing, ok := m.refreshUnchanged(projectID, fingerprint); ok {
-		return existing, nil
+		return existing, false, nil
 	}
 
 	opened, err := m.openStore(ctx, projectID, record)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	m.mu.Lock()
+	if m.evictions != seen {
+		m.mu.Unlock()
+		go opened.Close()
+		return nil, true, nil
+	}
 	old, replaced := m.pools[projectID]
-	m.pools[projectID] = &poolEntry{store: opened, createdAt: time.Now(), fingerprint: fingerprint}
+	m.pools[projectID] = &poolEntry{store: opened, createdAt: m.now(), fingerprint: fingerprint}
 	m.mu.Unlock()
 
 	// Close waits for borrowed connections, so it must not hold up the caller.
 	if replaced && old.store != nil && old.store != opened {
 		go old.store.Close()
 	}
-	return opened, nil
+	return opened, false, nil
 }
 
 // engineMySQL is the vault record's engine for a MySQL project (ADR 0041); a
@@ -299,7 +329,7 @@ func (m *Manager) refreshUnchanged(projectID, fingerprint string) (store.Store, 
 	if !ok || existing.store == nil || existing.fingerprint != fingerprint {
 		return nil, false
 	}
-	existing.createdAt = time.Now()
+	existing.createdAt = m.now()
 	return existing.store, true
 }
 
@@ -313,7 +343,7 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 		return credentialRecord{}, fmt.Errorf("%w: %q", ErrInvalidProjectID, projectID)
 	}
 	url := fmt.Sprintf("%s/vault/secrets/projects/%s/credentials/auth_admin", m.provisioningURL, neturl.PathEscape(projectID))
-	log.Printf("INFO: fetching credentials from %s", url)
+	debugf("fetching credentials from %s", url)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return credentialRecord{}, err
@@ -326,7 +356,7 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return credentialRecord{}, fmt.Errorf("vault request: %w", err)
+		return credentialRecord{}, transient(fmt.Errorf("vault request: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -335,7 +365,7 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 		return credentialRecord{}, fmt.Errorf("%w: %s", ErrNoDatabase, projectID)
 	}
 	if resp.StatusCode != 200 {
-		return credentialRecord{}, fmt.Errorf("vault returned %d", resp.StatusCode)
+		return credentialRecord{}, transientWhen(resp.StatusCode, fmt.Errorf("vault returned %d", resp.StatusCode))
 	}
 
 	var record credentialRecord
@@ -351,26 +381,42 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 // Returns (zero value, error) on lookup failure — callers should treat info as
 // optional and fall through to URL-derived values.
 func (m *Manager) GetProjectInfo(ctx context.Context, projectID string) (ProjectInfo, error) {
-	return m.GetProjectInfoWithin(ctx, projectID, m.ttl)
+	return m.projectInfo(ctx, projectID, m.ttl, true)
 }
 
 // GetProjectInfoWithin serves a cached copy younger than maxAge and otherwise
 // asks provisioning; a failed ask is an error, never the older copy.
 func (m *Manager) GetProjectInfoWithin(ctx context.Context, projectID string, maxAge time.Duration) (ProjectInfo, error) {
+	return m.projectInfo(ctx, projectID, maxAge, false)
+}
+
+// projectInfo serves a copy younger than maxAge, and otherwise asks provisioning.
+// With serveStale, an outage (a 5xx or no answer) falls back to the last good copy
+// for up to maxStaleServe; an answer about the project never does.
+func (m *Manager) projectInfo(ctx context.Context, projectID string, maxAge time.Duration, serveStale bool) (ProjectInfo, error) {
 	m.mu.RLock()
-	if entry, ok := m.infos[projectID]; ok && m.now().Sub(entry.createdAt) < maxAge {
+	entry, held := m.infos[projectID]
+	if held && m.now().Sub(entry.createdAt) < maxAge {
 		info := entry.info
 		m.mu.RUnlock()
 		return info, nil
 	}
+	seen := m.evictions
 	m.mu.RUnlock()
 
 	var info ProjectInfo
 	if err := m.getJSON(ctx, fmt.Sprintf("%s/projects/%s/info", m.provisioningURL, neturl.PathEscape(projectID)), "project info", &info); err != nil {
+		if serveStale && held && m.mayServeStaleInfo(projectID, entry, err) {
+			log.Printf("WARN: provisioning is unavailable; serving the last good info of %s: %v", projectID, err)
+			return entry.info, nil
+		}
 		return ProjectInfo{}, err
 	}
 	m.mu.Lock()
-	m.infos[projectID] = &infoEntry{info: info, createdAt: m.now()}
+	// A copy read before an eviction answers this request, and is not kept.
+	if m.evictions == seen {
+		m.infos[projectID] = &infoEntry{info: info, createdAt: m.now()}
+	}
 	m.mu.Unlock()
 	return info, nil
 }
@@ -388,11 +434,11 @@ func (m *Manager) getJSON(ctx context.Context, url, what string, out any) error 
 	req.Header.Set(authorizationHeader, bearerPrefix+tok)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s request: %w", what, err)
+		return transient(fmt.Errorf("%s request: %w", what, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("%s returned %d", what, resp.StatusCode)
+		return transientWhen(resp.StatusCode, fmt.Errorf("%s returned %d", what, resp.StatusCode))
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("decode %s: %w", what, err)

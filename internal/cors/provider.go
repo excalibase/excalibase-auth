@@ -40,6 +40,9 @@ type ProvisioningProvider struct {
 
 	mu    sync.RWMutex
 	cache map[string]cachedOrigins
+	// evictions counts Evict and EvictAll calls: a fetch that began before one
+	// answers its own request and is not cached after it.
+	evictions uint64
 }
 
 type cachedOrigins struct {
@@ -69,6 +72,7 @@ func (p *ProvisioningProvider) Resolve(ctx context.Context, projectID string) ([
 	now := p.now()
 	p.mu.RLock()
 	cached, ok := p.cache[projectID]
+	seen := p.evictions
 	p.mu.RUnlock()
 	if ok && now.Sub(cached.fetchedAt) < p.ttl {
 		return clone(cached.origins), nil
@@ -82,9 +86,28 @@ func (p *ProvisioningProvider) Resolve(ctx context.Context, projectID string) ([
 		return nil, err
 	}
 	p.mu.Lock()
-	p.cache[projectID] = cachedOrigins{origins: fresh, fetchedAt: now}
+	if p.evictions == seen {
+		p.cache[projectID] = cachedOrigins{origins: fresh, fetchedAt: now}
+	}
 	p.mu.Unlock()
 	return clone(fresh), nil
+}
+
+// Evict drops a project's cached list, so the next read asks provisioning and,
+// when that fails, fails closed rather than serving the last good copy.
+func (p *ProvisioningProvider) Evict(projectID string) {
+	p.mu.Lock()
+	p.evictions++
+	delete(p.cache, projectID)
+	p.mu.Unlock()
+}
+
+// EvictAll drops every project's cached list.
+func (p *ProvisioningProvider) EvictAll() {
+	p.mu.Lock()
+	p.evictions++
+	p.cache = make(map[string]cachedOrigins)
+	p.mu.Unlock()
 }
 
 func (p *ProvisioningProvider) fetch(ctx context.Context, projectID string) ([]string, error) {
