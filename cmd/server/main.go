@@ -51,10 +51,17 @@ func main() {
 	}
 
 	// Pool manager (multi-tenant connection cache)
-	poolMgr := pool.NewManager(cfg.ProvisioningURL, tokens, 1*time.Hour)
+	poolMgr := pool.NewManager(cfg.ProvisioningURL, tokens, projectCacheTTL)
 	poolMgr.SetSSLMode(cfg.TenantDBSSLMode)
 	poolMgr.SetMigrator(migrate.Run)
 	poolMgr.SetMySQLMigrator(migrate.RunMySQL)
+
+	// A suspended project's cached info and pool are dropped when the control
+	// plane announces it, not when their TTL runs out (EXC-845).
+	projectOrigins := cors.NewProvisioningProvider(cfg.ProvisioningURL, tokens, cfg.ProjectCORSTTL)
+	if _, err := startPolicyChanges(cfg.NatsURL, poolMgr, projectOrigins); err != nil {
+		log.Fatalf("policy-change subscriber: %v", err)
+	}
 
 	// Handler
 	hasher, err := configureHashing(cfg.PasswordHashConcurrency, config.CgroupMemoryMax, runtime.GOMAXPROCS(0))
@@ -64,7 +71,7 @@ func main() {
 	authHandler := handler.NewAuthHandler(poolMgr, jwtService, cfg.RefreshExpiration).
 		WithTrustedProxies(cfg.RateLimit.TrustedProxyCIDRs).
 		WithHasher(hasher).
-		WithCORS(cfg.CORSOrigins, cors.NewProvisioningProvider(cfg.ProvisioningURL, tokens, cfg.ProjectCORSTTL)).
+		WithCORS(cfg.CORSOrigins, projectOrigins).
 		WithGuestInactivity(cfg.GuestInactiveDays).
 		WithHooks(hookClient(cfg.Hooks))
 	// Each project's idle guests go once a day, and only while its guest flag is on.

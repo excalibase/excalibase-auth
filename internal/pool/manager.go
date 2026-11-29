@@ -95,6 +95,9 @@ type Manager struct {
 	mysqlOpener     func(config *mysql.Config) (store.Store, error)
 	sslMode         string
 	now             func() time.Time // clock for the project-info cache
+	// evictions counts Evict and EvictAll calls: a read that began before one
+	// must not be cached after it (see evict.go).
+	evictions uint64
 }
 
 // defaultTenantSSLMode: tenant logins are client-certificate only (EXC-410),
@@ -191,10 +194,24 @@ func (m *Manager) Serves(projectID string) bool {
 }
 
 func (m *Manager) createStore(ctx context.Context, orgSlug, projectID string) (store.Store, error) {
+	for range maxEvictedReads {
+		opened, evicted, err := m.createStoreOnce(ctx, orgSlug, projectID)
+		if !evicted {
+			return opened, err
+		}
+	}
+	return nil, fmt.Errorf("create store for %s: %w", projectID, errEvictedWhileReading)
+}
+
+// createStoreOnce reports evicted when the project was evicted while its
+// credentials were read: what it read may predate a suspension, so it is
+// discarded and the caller reads again.
+func (m *Manager) createStoreOnce(ctx context.Context, orgSlug, projectID string) (store.Store, bool, error) {
+	seen := m.evictionCount()
 	record, err := m.fetchCredentials(ctx, orgSlug, projectID)
 	if err != nil {
 		log.Printf("ERROR: fetch credentials for %s: %v", projectID, err)
-		return nil, fmt.Errorf("fetch credentials: %w", err)
+		return nil, false, fmt.Errorf("fetch credentials: %w", err)
 	}
 
 	log.Printf("INFO: got credentials for %s: host=%s port=%s user=%s db=%s",
@@ -202,15 +219,20 @@ func (m *Manager) createStore(ctx context.Context, orgSlug, projectID string) (s
 
 	fingerprint := record.fingerprint()
 	if existing, ok := m.refreshUnchanged(projectID, fingerprint); ok {
-		return existing, nil
+		return existing, false, nil
 	}
 
 	opened, err := m.openStore(ctx, projectID, record)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	m.mu.Lock()
+	if m.evictions != seen {
+		m.mu.Unlock()
+		go opened.Close()
+		return nil, true, nil
+	}
 	old, replaced := m.pools[projectID]
 	m.pools[projectID] = &poolEntry{store: opened, createdAt: time.Now(), fingerprint: fingerprint}
 	m.mu.Unlock()
@@ -219,7 +241,7 @@ func (m *Manager) createStore(ctx context.Context, orgSlug, projectID string) (s
 	if replaced && old.store != nil && old.store != opened {
 		go old.store.Close()
 	}
-	return opened, nil
+	return opened, false, nil
 }
 
 // engineMySQL is the vault record's engine for a MySQL project (ADR 0041); a
@@ -363,6 +385,7 @@ func (m *Manager) GetProjectInfoWithin(ctx context.Context, projectID string, ma
 		m.mu.RUnlock()
 		return info, nil
 	}
+	seen := m.evictions
 	m.mu.RUnlock()
 
 	var info ProjectInfo
@@ -370,7 +393,10 @@ func (m *Manager) GetProjectInfoWithin(ctx context.Context, projectID string, ma
 		return ProjectInfo{}, err
 	}
 	m.mu.Lock()
-	m.infos[projectID] = &infoEntry{info: info, createdAt: m.now()}
+	// A copy read before an eviction answers this request, and is not kept.
+	if m.evictions == seen {
+		m.infos[projectID] = &infoEntry{info: info, createdAt: m.now()}
+	}
 	m.mu.Unlock()
 	return info, nil
 }
