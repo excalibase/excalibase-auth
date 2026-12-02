@@ -38,7 +38,7 @@ The Makefile defaults to `go` from PATH. Override with `make GO=/path/to/go buil
 - `internal/migrate` — golang-migrate runner with embedded SQL files, one tree per engine (`migrations/postgres/`, `migrations/mysql/`, versioned separately; a schema change needs a file in each). Provides `Run(ctx, pool)` and `Down(ctx, pool)`, run over the tenant's own pool so migrations authenticate like it (client certificate included).
 - `internal/auth` — JWT signing/verification using ECDSA (ES256). Private key fetched from vault at startup.
 - `internal/handler` — HTTP handlers for register, login, validate, refresh, logout. All routes scoped under `/auth/{projectId}/`.
-- `internal/ratelimit` — keyed token-bucket limiter (in-memory, per replica) plus client-IP resolution behind trusted proxies and hashed identity keys.
+- `internal/ratelimit` — the `Budget` interface behind the credential limits, with two backends: Postgres (`postgres.go`, fixed windows in the platform's `shared_rate_limits` table, one budget for every replica, fails closed) when `RATE_LIMIT_DATABASE_URL` is set, else the in-memory token bucket (per replica, loud start warning). Plus client-IP resolution behind trusted proxies and hashed identity keys. Stored keys are `sha256("auth.<limiter>|<key>")`; see `docs/rate-limit-keys.md`.
 - `internal/middleware` — CORS, security headers, tenant context, JWT guard, and the per-route rate-limit middleware (`RateLimits`) wired into the handler via `WithRateLimits`.
 - `internal/oauth` — Google/GitHub sign-in: PKCE, Google id_token checks, redirect allow-list. `internal/testutil/idpfake` fakes both providers.
 - `internal/emailotp` — eight-digit sign-in codes and the HMAC they are stored as (`handler/email_otp.go` serves `/otp` and `/verify`).
@@ -68,6 +68,7 @@ The Makefile defaults to `go` from PATH. Override with `make GO=/path/to/go buil
 | `RATE_LIMIT_REGISTER_PER_PROJECT` | `60` | No |
 | `RATE_LIMIT_LOGIN_FAILURES` / `_LOGIN_FAILURE_WINDOW_SECONDS` | `5` / `900` | No |
 | `RATE_LIMIT_OTP_PER_IP` | `5` (per `RATE_LIMIT_WINDOW_SECONDS`; the per-address and per-project budgets live in the tenant DB) | No |
+| `RATE_LIMIT_DATABASE_URL` / `_FILE` | — (in-memory, per replica) | Yes with more than one replica. Postgres holding the platform's `shared_rate_limits` table (auth runs no DDL; the role needs only SELECT/INSERT/UPDATE/DELETE on it). The file wins; a named file that is missing or empty fails start. Store errors answer 503, never allow. |
 | `TRUSTED_PROXY_CIDRS` | — (XFF never trusted) | No |
 | `CORS_ORIGINS` | `https://app.excalibase.io` (platform/Studio; project routes add the project's allowlist) | No |
 | `PROJECT_CORS_TTL_SECONDS` | `30` | No |

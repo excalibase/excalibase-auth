@@ -77,7 +77,12 @@ func main() {
 	// Each project's idle guests go once a day, and only while its guest flag is on.
 	authHandler.StartGuestSweeper(context.Background(), time.Hour)
 	if cfg.RateLimit.Enabled {
-		authHandler.WithRateLimits(custommw.NewRateLimits(custommw.RateLimitConfigFrom(cfg.RateLimit)))
+		// The shared store lives as long as the process, so stop is not kept.
+		limits, _, err := newRateLimits(context.Background(), cfg.RateLimit, log.Printf)
+		if err != nil {
+			log.Fatalf("rate limits: %v", err)
+		}
+		authHandler.WithRateLimits(limits)
 	} else {
 		log.Printf("rate limiting disabled (RATE_LIMIT_ENABLED=false)")
 	}

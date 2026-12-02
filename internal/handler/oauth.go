@@ -248,7 +248,7 @@ func (h *AuthHandler) signInIdentity(ctx context.Context, db store.Store, projec
 	// Only a new account spends the sign-up budget /register draws on.
 	account, outcome, err := db.SignInWithIdentity(ctx, claim, false)
 	if errors.Is(err, store.ErrSignupsDisabled) && allowCreate {
-		if h.limits != nil && !h.limits.AllowSignup(projectID) {
+		if h.limits != nil && !h.limits.AllowSignup(ctx, projectID) {
 			return store.Account{}, 0, codeRateLimited
 		}
 		if err := h.allowNewUser(ctx, projectID, newUser{Method: "oauth", Provider: provider, Email: identity.Email}); err != nil {

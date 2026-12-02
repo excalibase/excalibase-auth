@@ -1,0 +1,58 @@
+# Shared rate limits
+
+Auth throttles its credential endpoints (`/register`, `/guest`, `/login`, `/token`, `/otp`) with budgets that every replica can share through Postgres.
+
+## Why Postgres, and which one
+
+Auth has no database of its own. Its only databases are the tenant pools it fetches from the vault, and the limiter exists to protect those, so it cannot count in them. When `RATE_LIMIT_DATABASE_URL` (or `RATE_LIMIT_DATABASE_URL_FILE`, which wins) is set, auth counts in the `shared_rate_limits` table of that Postgres. The table belongs to the platform: migration `000133_shared_rate_limits` creates it. Auth never runs DDL on it.
+
+When neither is set, auth keeps the in-process token bucket and logs a `WARNING` at start: limits are then counted per replica, so N replicas allow a client N times every limit. Any deployment with more than one replica (or autoscaling) must set the DSN.
+
+## Least-privilege role
+
+Auth needs only row access to one table:
+
+```sql
+CREATE ROLE auth_ratelimit LOGIN PASSWORD '...';
+GRANT SELECT, INSERT, UPDATE, DELETE ON shared_rate_limits TO auth_ratelimit;
+-- plus CONNECT on the database and USAGE on the table's schema if not already granted
+```
+
+Give auth a DSN for that role only, delivered from a Secret (chart value `rateLimit.sharedStore.existingSecret`).
+
+## Semantics
+
+- Fixed windows that open at a key's first hit and end at `expires_at`, judged by the database clock, so replicas with different clocks agree. One upsert per hit; the row lock serialises concurrent hits on one key, so the limit holds across replicas.
+- `Allow` spends a hit. `Exhausted` is a read-only `SELECT` of the live window (the login-failure lock checks it before the password is tried). `Refund` decrements the hit only while the window it was counted in is still live (guarded by `window_start`). `Reset` deletes the key.
+- `Retry-After` is the time to the window's end, from the database clock.
+- Fail closed: if the store errors or times out (2 s per statement), the request is refused with `503`, `Retry-After: 5` and `{"error":"rate_limit_unavailable"}`. The lock check refuses the same way, including the current-password check on `PATCH /user`; `AllowSignup` refuses. The log line names the route and the kind of failure (`sqlstate <code>`, `timeout`, `unreachable`), never the DSN or driver message. A failed start check is logged and does not stop auth, since JWKS and health checks do not depend on it.
+
+**Outage behaviour:** with `RATE_LIMIT_DATABASE_URL` set, an outage of the shared store makes every credential endpoint answer `503` (refresh, the OAuth callback and MFA included), while pods stay ready because readiness does not depend on the store. Without the DSN there is no such dependency, at the cost of per-replica limits.
+- Ended windows are deleted every 10 minutes by each replica, in batches of 1000. When the table is in the platform database, the platform leader sweeps it as well.
+
+## Key naming (platform, auth, engine)
+
+One convention for every service that counts in `shared_rate_limits`:
+
+```
+stored key = hex(sha256(scope + "|" + key))
+scope      = "<service>.<limiter>"
+```
+
+The key part is the client IP or an already-hashed identity (`ratelimit.IdentityKey`, sha256 of the lowercased email); raw emails are never stored.
+
+Auth's scopes:
+
+| Scope | Key | Budget |
+|---|---|---|
+| `auth.register_ip` | client IP | `RATE_LIMIT_REGISTER_PER_IP` per window (also `/guest`) |
+| `auth.login_ip` | client IP | `RATE_LIMIT_LOGIN_PER_IP` per window |
+| `auth.token_ip` | client IP | `RATE_LIMIT_TOKEN_PER_IP` per window |
+| `auth.otp_ip` | client IP | `RATE_LIMIT_OTP_PER_IP` per window |
+| `auth.register_project` | project id | `RATE_LIMIT_REGISTER_PER_PROJECT` per window |
+| `auth.login_failures` | hashed identity | `RATE_LIMIT_LOGIN_FAILURES` per `RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS` |
+| `auth.register_refund` | client IP | half the register budget: refunds of load refusals |
+| `auth.login_refund` | client IP | half the login budget |
+| `auth.token_refund` | client IP | half the token budget |
+
+The platform hashes `scope|key` the same way, but its scopes have no service prefix yet: `signup`, `access-key-failure`, `account-notice`, `mail-public`, `mail-confirm`, `mail-address`, `mail-send`, `unauth`, `vault-lifecycle`, `token-create`, `org-create`. None collides with an `auth.` scope. The platform and the engine should move to `platform.<name>` and `engine.<name>` so no two services can ever share a budget by accident.

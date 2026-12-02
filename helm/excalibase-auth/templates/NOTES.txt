@@ -22,3 +22,9 @@ Excalibase Auth has been deployed!
 
 3. View logs:
   kubectl logs --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "excalibase-auth.name" . }}" -f
+{{- if and (not .Values.rateLimit.sharedStore.existingSecret) (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) }}
+
+WARNING: more than one replica but rateLimit.sharedStore is not set, so every
+rate limit is counted per pod and a client gets N x each budget. Set
+rateLimit.sharedStore.existingSecret (see docs/rate-limit-keys.md).
+{{- end }}

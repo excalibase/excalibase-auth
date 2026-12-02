@@ -314,6 +314,7 @@ All configuration is via environment variables:
 | `RATE_LIMIT_LOGIN_FAILURES` | `5` | Failed logins per identity before the identity is locked |
 | `RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS` | `900` | Window over which login failures are counted |
 | `RATE_LIMIT_OTP_PER_IP` | `5` | `/otp` requests per client IP per window (the per-address and per-project budgets live in the project database) |
+| `RATE_LIMIT_DATABASE_URL` / `_FILE` | — | Postgres with the platform's `shared_rate_limits` table, so every replica spends one budget; unset counts per replica (see `docs/rate-limit-keys.md`) |
 | `TRUSTED_PROXY_CIDRS` | — (empty) | Comma-separated CIDRs allowed to set `X-Forwarded-For` |
 | `CORS_ORIGINS` | `https://app.excalibase.io` | Platform (Studio) origins, trusted with credentials on every route. On `/auth/{org}/{project}/*` a `*` here is ignored: other origins come from the project's allowlist (`corsAllowedOrigins` on provisioning's `/projects/{id}/info`, the list the engine uses), exact match, no credentials; an allowlist that cannot be read refuses the origin |
 | `PROJECT_CORS_TTL_SECONDS` | `30` | How long a project's allowlist is cached; a failed refresh keeps the last list |
@@ -368,7 +369,7 @@ Every rejection increments `auth_rate_limited_total{route="register|login|token"
 
 **Client address behind a proxy.** The TCP peer address is used unless it falls inside `TRUSTED_PROXY_CIDRS`, in which case `X-Forwarded-For` is walked from the right and the first hop that is not a trusted proxy wins. A client sending its own `X-Forwarded-For` therefore cannot pick its bucket. The forgot-password per-IP cap resolves the client the same way. Set the variable to the ingress or load-balancer address range only; leaving it empty is safe but collapses all clients behind a proxy into one bucket, and a malformed value fails startup.
 
-**Multi-replica semantics.** Counters live in each pod's memory. The service has no shared store (its only database is the per-tenant pool the limiter is protecting), so with N replicas a client can spend up to N times each budget. Divide the values by the replica count when tuning, or put a coarse global limiter on the ingress.
+**Multi-replica semantics.** Auth has no database of its own (its only databases are the tenant pools the limiter protects), so with `RATE_LIMIT_DATABASE_URL` set it counts in the platform's `shared_rate_limits` table and every replica spends one budget; if that store errors, the credential endpoints answer `503` with `Retry-After` and never let the request through. Without it, counters live in each pod's memory, a client can spend up to N times each budget with N replicas, and auth logs a warning at start. See `docs/rate-limit-keys.md` for the least-privilege role and the key naming.
 
 ## Architecture
 

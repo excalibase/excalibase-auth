@@ -88,6 +88,10 @@ type RateLimit struct {
 	TrustedProxyCIDRs         []*net.IPNet
 	// OTPPerIP caps emailed sign-in links and codes asked for per client IP.
 	OTPPerIP int
+	// DatabaseURL is a Postgres holding the platform's shared_rate_limits
+	// table, so every replica spends one budget. Empty keeps the limits in
+	// process, per replica.
+	DatabaseURL string
 }
 
 // patFileEnv names the env var holding the path of the rotatable token file.
@@ -173,7 +177,40 @@ func loadRateLimit() RateLimit {
 		LoginFailureWindowSeconds: envInt("RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS", 900),
 		OTPPerIP:                  envInt("RATE_LIMIT_OTP_PER_IP", 5),
 		TrustedProxyCIDRs:         trustedProxyCIDRs(),
+		DatabaseURL:               mustRateLimitDatabaseURL(),
 	}
+}
+
+const (
+	rateLimitDatabaseURLEnv     = "RATE_LIMIT_DATABASE_URL"
+	rateLimitDatabaseURLFileEnv = rateLimitDatabaseURLEnv + "_FILE"
+)
+
+func mustRateLimitDatabaseURL() string {
+	dsn, err := rateLimitDatabaseURL()
+	if err != nil {
+		log.Fatalf("%s: %v", rateLimitDatabaseURLFileEnv, err)
+	}
+	return dsn
+}
+
+// rateLimitDatabaseURL reads the shared limiter's DSN, the file winning over
+// the env var. A named file that is missing or empty is an error: falling
+// back to per-replica limits would quietly loosen every limit.
+func rateLimitDatabaseURL() (string, error) {
+	path := strings.TrimSpace(os.Getenv(rateLimitDatabaseURLFileEnv))
+	if path == "" {
+		return strings.TrimSpace(os.Getenv(rateLimitDatabaseURLEnv)), nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	dsn := strings.TrimSpace(string(raw))
+	if dsn == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return dsn, nil
 }
 
 // trustedProxyCIDRs fails fast on a malformed list: silently trusting nothing

@@ -51,6 +51,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "excalibase-auth.secretName" . }}
                   key: {{ .Values.provisioning.existingSecretPatKey }}
+            {{- with .Values.rateLimit.sharedStore.existingSecret }}
+            - name: RATE_LIMIT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.rateLimit.sharedStore.existingSecretKey }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
