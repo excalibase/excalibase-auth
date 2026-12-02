@@ -23,6 +23,9 @@ const (
 	// maxUserBody fits a metadata object at its limit with room for escaping.
 	maxUserBody = 40 << 10
 
+	// routePatchUser labels rate-limit store failures raised by PATCH /user.
+	routePatchUser = "patch_user"
+
 	codeInvalidRequest   = "invalid_request"
 	codeInvalidMetadata  = "invalid_metadata"
 	codeMetadataTooLarge = "metadata_too_large"
@@ -244,7 +247,7 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 	if h.limits != nil {
 		locked, err := h.limits.PasswordLockedOut(r.Context(), account.Email)
 		if err != nil {
-			middleware.RefuseUncounted(w, err)
+			middleware.RefuseUncounted(w, routePatchUser, err)
 			return false
 		}
 		if locked {
