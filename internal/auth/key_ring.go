@@ -139,7 +139,7 @@ func (s *JWTService) SetKeys(set KeySet) error {
 // include a key that has since been retired.
 var ErrKeysStale = errors.New("signing keys could not be refreshed in time; refusing to use them")
 
-// SetMaxKeyAge bounds how long held keys are trusted without a successful reload. Zero lifts the bound.
+// SetMaxKeyAge, called once at setup before the service is shared, bounds how long held keys are trusted without a successful reload. Zero lifts the bound.
 func (s *JWTService) SetMaxKeyAge(age time.Duration) { s.maxKeyAge = age }
 
 // KeysFresh reports whether the held keys are inside the bound.

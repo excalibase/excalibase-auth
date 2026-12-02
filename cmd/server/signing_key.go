@@ -31,14 +31,14 @@ const ringPath = "/vault/secrets/pki/signing/ring"
 const keyReloadInterval = time.Minute
 
 // keyReloadIntervalFrom reads SIGNING_KEY_RELOAD_SECONDS: blank is the default minute, anything but whole
-// seconds between 1 and a day is refused. The e2e suite shortens it to watch a rotation reach auth.
+// seconds between 1 and maxKeyReloadInterval is refused (a longer interval, with its jitter, would let healthy keys pass keyMaxAge). The e2e suite shortens it to watch a rotation reach auth.
 func keyReloadIntervalFrom(value string) (time.Duration, error) {
 	if value == "" {
 		return keyReloadInterval, nil
 	}
 	seconds, err := strconv.Atoi(value)
-	if err != nil || seconds < 1 || seconds > 86400 {
-		return 0, fmt.Errorf("SIGNING_KEY_RELOAD_SECONDS %q must be whole seconds between 1 and 86400", value)
+	if err != nil || seconds < 1 || time.Duration(seconds)*time.Second > maxKeyReloadInterval {
+		return 0, fmt.Errorf("SIGNING_KEY_RELOAD_SECONDS %q must be whole seconds between 1 and %d", value, int(maxKeyReloadInterval.Seconds()))
 	}
 	return time.Duration(seconds) * time.Second, nil
 }
@@ -46,6 +46,9 @@ func keyReloadIntervalFrom(value string) (time.Duration, error) {
 // keyMaxAge is how long held keys are trusted without a successful reload: five reload intervals, so a
 // vault restart or a missed tick is ridden out, and the worst case after an emergency is bounded.
 const keyMaxAge = 5 * time.Minute
+
+// maxKeyReloadInterval keeps several reloads (with up to a fifth of jitter each) inside keyMaxAge.
+const maxKeyReloadInterval = keyMaxAge / 5
 
 // waitForKeySet fetches the signing keys, waiting as long as the vault is
 // sealed: with manual unseal (EXC-579) a sealed vault is the normal state

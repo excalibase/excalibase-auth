@@ -11,6 +11,7 @@ import (
 	"github.com/excalibase/auth/internal/oauth"
 	"github.com/excalibase/auth/internal/store"
 	"testing"
+	"time"
 
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/emailotp"
@@ -110,5 +111,21 @@ func TestRedeemOTPAcceptsACodeIssuedBeforeAPromoteUntilTheRetire(t *testing.T) {
 	}
 	if _, err := h.redeemOTP(context.Background(), db, "p", req); err == nil {
 		t.Fatal("a code from a retired key must not redeem")
+	}
+}
+
+// Keys that go stale between the availability check and the issue must not mail a code made with no key.
+func TestNewEmailOTPFailsWhenTheKeysAreStaleInsteadOfMailingAnUnredeemableCode(t *testing.T) {
+	svc, err := auth.NewJWTService(otpTestKey(t).PrivatePEM, "excalibase", 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetMaxKeyAge(time.Nanosecond)
+	time.Sleep(5 * time.Millisecond)
+	h := NewAuthHandler(nil, svc, 604800)
+
+	_, _, err = h.newEmailOTP("p", otpRequest{Email: "a@b.test", Type: store.OTPEmailCode}, "", false)
+	if !errors.Is(err, errOTPKey) {
+		t.Fatalf("err = %v, want errOTPKey", err)
 	}
 }

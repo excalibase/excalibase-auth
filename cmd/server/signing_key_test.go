@@ -226,13 +226,13 @@ func TestKeyLoader_AnInstallThatNeverRotatedKeepsReadingTheLegacyKeyUntilARingAp
 }
 
 func TestKeyReloadInterval_DefaultsToAMinuteAndRefusesNonsense(t *testing.T) {
-	for value, want := range map[string]time.Duration{"": time.Minute, "1": time.Second, "30": 30 * time.Second} {
+	for value, want := range map[string]time.Duration{"": time.Minute, "1": time.Second, "30": 30 * time.Second, "60": time.Minute} {
 		got, err := keyReloadIntervalFrom(value)
 		if err != nil || got != want {
 			t.Errorf("%q: %v %v, want %v", value, got, err, want)
 		}
 	}
-	for _, bad := range []string{"0", "-5", "abc", "1.5", "86401"} {
+	for _, bad := range []string{"0", "-5", "abc", "1.5", "61", "86400"} {
 		if _, err := keyReloadIntervalFrom(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}

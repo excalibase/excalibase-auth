@@ -209,7 +209,11 @@ func (h *AuthHandler) newEmailOTP(projectID string, req otpRequest, redirectTo s
 	if err != nil {
 		return otp, msg, err
 	}
-	otp.CodeHMAC = emailotp.CodeMAC(h.otpIssueKey(), projectID, req.Email, code)
+	issueKey := h.otpIssueKey()
+	if issueKey == nil {
+		return otp, msg, errOTPKey
+	}
+	otp.CodeHMAC = emailotp.CodeMAC(issueKey, projectID, req.Email, code)
 	msg.Template = email.TemplateEmailOTP
 	msg.Data["code"] = code
 	return otp, msg, nil
