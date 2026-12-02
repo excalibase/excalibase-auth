@@ -165,7 +165,7 @@ const signalSettle = 200 * time.Millisecond
 // watchKeySet reloads the keys every interval (with up to a fifth of jitter, so replicas do not
 // ask in step) and at once when the control plane signals a rotation, until stop is closed.
 func watchKeySet(interval time.Duration, fetch func() (auth.KeySet, error), apply func(auth.KeySet) error,
-	logf func(string, ...interface{}), signal <-chan struct{}, stop <-chan struct{}) {
+	logf func(string, ...interface{}), signal, stop <-chan struct{}) {
 	for {
 		wait := interval + time.Duration(rand.Int64N(int64(interval/5)+1))
 		select {
