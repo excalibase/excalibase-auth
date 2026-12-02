@@ -319,7 +319,7 @@ func (h *AuthHandler) signInByEmail(ctx context.Context, db store.Store, project
 	name := displayName(oauth.Identity{Email: otp.Email})
 	account, outcome, err := db.SignInWithEmail(ctx, otp.Email, name, false)
 	if errors.Is(err, store.ErrSignupsDisabled) && otp.CreateUser && signupsOpen {
-		if h.limits != nil && !h.limits.AllowSignup(projectID) {
+		if h.limits != nil && !h.limits.AllowSignup(ctx, projectID) {
 			return store.Account{}, 0, http.StatusTooManyRequests, errors.New(codeRateLimited)
 		}
 		if err := h.allowNewUser(ctx, projectID, newUser{Method: "email", Email: otp.Email}); err != nil {

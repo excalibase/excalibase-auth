@@ -71,10 +71,10 @@ app:
 # ---------------------------------------------------------------------------
 # Rate limiting for /register, /login, /token (and the legacy /refresh alias)
 #
-# Counters live in each pod's memory, so every budget below is enforced per
-# replica: with N replicas behind the Service a single client can spend up
-# to N x the value. Divide by your replica count (or autoscaling.maxReplicas)
-# when tuning, or add an edge limiter on the ingress for a hard global cap.
+# With sharedStore unset, counters live in each pod's memory, so every budget
+# below is enforced per replica: with N replicas a client can spend up to
+# N x the value. Any install with replicaCount > 1 or autoscaling must set
+# sharedStore so every replica spends one budget (docs/rate-limit-keys.md).
 # ---------------------------------------------------------------------------
 rateLimit:
   enabled: true
@@ -93,6 +93,14 @@ rateLimit:
   # empty to always use the TCP peer address. Set this to your ingress /
   # load-balancer pod CIDR, never to 0.0.0.0/0.
   trustedProxyCIDRs: ""
+  # Postgres DSN of a role with SELECT, INSERT, UPDATE, DELETE on the
+  # platform's shared_rate_limits table, read from an existing Secret and
+  # passed as RATE_LIMIT_DATABASE_URL. Auth runs no DDL. If the store fails,
+  # the credential endpoints answer 503 instead of passing requests.
+  # Off by default, which suits a single replica.
+  sharedStore:
+    existingSecret: ""
+    existingSecretKey: "rate-limit-database-url"
 
 # Password hashes (argon2id, 19 MiB each) allowed in flight at once. Empty sizes
 # it per pod as the smaller of 50% of the CPUs and 25% of the memory limit;

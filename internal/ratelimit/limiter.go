@@ -1,15 +1,15 @@
-// Package ratelimit implements the keyed token-bucket limiter used to throttle
-// the credential endpoints (/register, /login, /token) and the helpers that
-// derive rate-limit keys (client IP behind trusted proxies, hashed identity).
+// Package ratelimit implements the budgets that throttle the credential
+// endpoints (/register, /login, /token, /otp) and the helpers that derive
+// rate-limit keys (client IP behind trusted proxies, hashed identity).
 //
-// Storage is in-process. The auth service has no shared store of its own —
-// its only database access is the lazily-created per-tenant pool, which is
-// exactly what the limiter must protect (an unknown project would otherwise
-// trigger a vault round-trip before being throttled). The consequence is that
-// limits are enforced per replica: with N replicas behind a round-robin
-// service an attacker gets at most N× the configured budget. Size the
-// configured limits with the replica count in mind, or pair with an edge
-// limiter for hard global caps.
+// Two backends sit behind the Budget interface. Postgres (postgres.go) counts
+// fixed windows in the platform's shared_rate_limits table, so every replica
+// spends one budget; it is used when RATE_LIMIT_DATABASE_URL is set, and any
+// store error refuses the request. The keyed token bucket below counts in
+// process: the fallback when no shared store is configured, in which case
+// limits are enforced per replica and N replicas give a client N times the
+// budget. Stored keys are sha256("<service>.<limiter>|<key>"); see
+// docs/rate-limit-keys.md.
 package ratelimit
 
 import (
@@ -19,9 +19,12 @@ import (
 
 // Decision is the outcome of a limiter check. RetryAfter is the time until at
 // least one more request would be admitted; it is zero when Allowed.
+// WindowStart names the shared window an allowed hit was counted in, so a
+// refund never lands in a later one; the in-process limiter leaves it zero.
 type Decision struct {
-	Allowed    bool
-	RetryAfter time.Duration
+	Allowed     bool
+	RetryAfter  time.Duration
+	WindowStart time.Time
 }
 
 // Blocked is the inverse of Allowed, kept for readability at peek call sites.

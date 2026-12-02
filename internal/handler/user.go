@@ -241,7 +241,7 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
-	if h.limits != nil && h.limits.PasswordLockedOut(account.Email) {
+	if h.limits != nil && h.limits.PasswordLockedOut(r.Context(), account.Email) {
 		httpError(w, codeRateLimited, http.StatusTooManyRequests)
 		return false
 	}
@@ -251,7 +251,7 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	if h.limits != nil {
-		h.limits.RecordPasswordCheck(account.Email, matched)
+		h.limits.RecordPasswordCheck(r.Context(), account.Email, matched)
 	}
 	if !matched {
 		httpError(w, codeReauthRequired, http.StatusForbidden)

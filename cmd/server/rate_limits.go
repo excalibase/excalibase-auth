@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/excalibase/auth/internal/config"
+	custommw "github.com/excalibase/auth/internal/middleware"
+	"github.com/excalibase/auth/internal/ratelimit"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// rateLimitSweepEvery is how often ended windows are deleted from the shared
+// table. Every replica sweeps; batches keep each delete short.
+const rateLimitSweepEvery = 10 * time.Minute
+
+var errRateLimitDSN = errors.New("RATE_LIMIT_DATABASE_URL is not a valid Postgres connection string")
+
+// newRateLimits builds the credential limits: one budget shared by every
+// replica when RATE_LIMIT_DATABASE_URL names the store, else counted in
+// process. The returned stop ends the sweeper and closes the pool.
+func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(string, ...any)) (*custommw.RateLimits, func(), error) {
+	limits := custommw.RateLimitConfigFrom(settings)
+	if settings.DatabaseURL == "" {
+		logf("WARNING: RATE_LIMIT_DATABASE_URL is not set, so rate limits are counted per replica: " +
+			"N replicas allow a client N times every limit. Set it whenever more than one replica runs.")
+		return custommw.NewRateLimits(limits), func() {}, nil
+	}
+	// The parse error is dropped: it would echo the connection string.
+	poolConfig, err := pgxpool.ParseConfig(settings.DatabaseURL)
+	if err != nil {
+		return nil, nil, errRateLimitDSN
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, nil, errRateLimitDSN
+	}
+	store := ratelimit.NewPostgres(pool)
+	if err := store.Check(ctx); err != nil {
+		logf("auth.rate_limit.store_check_failed cause=%s: credential endpoints answer 503 until the shared store answers", ratelimit.Cause(err))
+	} else {
+		logf("rate limits are shared through Postgres")
+	}
+	sweepCtx, cancel := context.WithCancel(ctx)
+	go sweepRateLimits(sweepCtx, store, rateLimitSweepEvery, logf)
+	stop := func() {
+		cancel()
+		pool.Close()
+	}
+	return custommw.NewRateLimitsFrom(limits, store.Budget), stop, nil
+}
+
+func sweepRateLimits(ctx context.Context, store *ratelimit.Postgres, every time.Duration, logf func(string, ...any)) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := store.Sweep(ctx); err != nil {
+				logf("auth.rate_limit.sweep_failed cause=%s", ratelimit.Cause(err))
+			}
+		}
+	}
+}

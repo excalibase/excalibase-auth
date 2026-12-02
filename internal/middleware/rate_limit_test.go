@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -351,17 +352,17 @@ func TestAllowSignupSharesTheProjectRegisterBudget(t *testing.T) {
 	before := testutil.ToFloat64(metrics.RateLimited.WithLabelValues(routeRegister))
 
 	for range 2 {
-		if !limits.AllowSignup("proj") {
+		if !limits.AllowSignup(context.Background(), "proj") {
 			t.Fatal("a sign-up within the budget was refused")
 		}
 	}
 	if w := post(r, testRegisterPath, "10.0.0.1", "{}"); w.Code != http.StatusCreated {
 		t.Fatalf("the last register within the budget: %d", w.Code)
 	}
-	if limits.AllowSignup("proj") {
+	if limits.AllowSignup(context.Background(), "proj") {
 		t.Fatal("a sign-up past the budget /register spent was allowed")
 	}
-	if !limits.AllowSignup("other") {
+	if !limits.AllowSignup(context.Background(), "other") {
 		t.Fatal("another project's budget was spent")
 	}
 	if got := testutil.ToFloat64(metrics.RateLimited.WithLabelValues(routeRegister)) - before; got != 1 {
@@ -406,7 +407,7 @@ func TestRateLimit_GuestIsPerClientAndLeavesTheRegisterBudget(t *testing.T) {
 		t.Fatalf("third guest from one client: %d, want 429", w.Code)
 	}
 	for range cfg.RegisterPerProject {
-		if !limits.AllowSignup("proj") {
+		if !limits.AllowSignup(context.Background(), "proj") {
 			t.Fatal("guest sign-ups spent the project's register budget")
 		}
 	}
