@@ -15,6 +15,11 @@ import (
 // table. Every replica sweeps; batches keep each delete short.
 const rateLimitSweepEvery = 10 * time.Minute
 
+// noStop is the stop for the in-process limiter, which owns nothing to close.
+func noStop() {
+	// nothing to release
+}
+
 var errRateLimitDSN = errors.New("RATE_LIMIT_DATABASE_URL is not a valid Postgres connection string")
 
 // newRateLimits builds the credential limits: one budget shared by every
@@ -25,7 +30,7 @@ func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(str
 	if settings.DatabaseURL == "" {
 		logf("WARNING: RATE_LIMIT_DATABASE_URL is not set, so rate limits are counted per replica: " +
 			"N replicas allow a client N times every limit. Set it whenever more than one replica runs.")
-		return custommw.NewRateLimits(limits), func() {}, nil
+		return custommw.NewRateLimits(limits), noStop, nil
 	}
 	// The parse error is dropped: it would echo the connection string.
 	poolConfig, err := pgxpool.ParseConfig(settings.DatabaseURL)
