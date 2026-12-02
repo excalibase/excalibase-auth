@@ -91,7 +91,7 @@ func (h *AuthHandler) emailSignInSettings(w http.ResponseWriter, r *http.Request
 		httpError(w, codeMethodOff, http.StatusNotFound)
 		return info, false
 	}
-	if h.otpKey == nil {
+	if h.otpIssueKey() == nil {
 		httpError(w, errOTPKey.Error(), http.StatusServiceUnavailable)
 		return info, false
 	}
@@ -209,7 +209,7 @@ func (h *AuthHandler) newEmailOTP(projectID string, req otpRequest, redirectTo s
 	if err != nil {
 		return otp, msg, err
 	}
-	otp.CodeHMAC = emailotp.CodeMAC(h.otpKey, projectID, req.Email, code)
+	otp.CodeHMAC = emailotp.CodeMAC(h.otpIssueKey(), projectID, req.Email, code)
 	msg.Template = email.TemplateEmailOTP
 	msg.Data["code"] = code
 	return otp, msg, nil
@@ -305,7 +305,7 @@ func (h *AuthHandler) redeemOTP(ctx context.Context, db store.Store, projectID s
 	}
 	lookup := store.OTPLookup{Email: req.Email, CodeChallenge: oauth.S256(req.CodeVerifier)}
 	return db.RedeemEmailOTP(ctx, lookup, codeGuessLimits, func(otp store.EmailOTP) bool {
-		codeOK := emailotp.CodeMatches(h.otpKey, projectID, req.Email, req.Token, otp.CodeHMAC)
+		codeOK := h.otpCodeMatches(projectID, req.Email, req.Token, otp.CodeHMAC)
 		verifierOK := oauth.VerifierMatches(req.CodeVerifier, otp.CodeChallenge)
 		return codeOK && verifierOK
 	})

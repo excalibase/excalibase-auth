@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -39,16 +38,18 @@ func main() {
 		log.Fatalf("provisioning token: %v (set PROVISIONING_PAT or PROVISIONING_PAT_FILE)", err)
 	}
 
-	// Fetch signing key from vault
-	privateKeyPEM, err := waitForSigningKey(cfg.ProvisioningURL, tokens, time.Sleep, log.Printf)
+	// Fetch the signing keys from the vault, then keep them current: a rotation never restarts auth.
+	keySet, err := waitForKeySet(cfg.ProvisioningURL, tokens, time.Sleep, log.Printf)
 	if err != nil {
 		log.Fatalf("Failed to fetch signing key from vault: %v", err)
 	}
 
-	jwtService, err := newSigner(privateKeyPEM, cfg)
+	jwtService, err := newSigner(keySet, cfg)
 	if err != nil {
 		log.Fatalf("Failed to init JWT service: %v", err)
 	}
+	go watchKeySet(keyReloadInterval, func() (auth.KeySet, error) { return fetchKeySet(cfg.ProvisioningURL, tokens) },
+		jwtService.SetKeys, log.Printf, make(chan struct{}))
 
 	// Pool manager (multi-tenant connection cache)
 	poolMgr := pool.NewManager(cfg.ProvisioningURL, tokens, projectCacheTTL)
@@ -113,10 +114,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 
-	r.Get("/.well-known/jwks.json", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(jwtService.PublicKeyJWKS())
-	})
+	r.Get("/.well-known/jwks.json", authHandler.JWKS)
 
 	r.Route("/auth", authHandler.Routes)
 
@@ -136,9 +134,12 @@ func hookClient(cfg config.Hooks) *hooks.Client {
 	return hooks.NewClient(hooks.Options{Deny: cfg.DenyCIDRs, RootCAs: roots})
 }
 
-func newSigner(privateKeyPEM string, cfg config.Config) (*auth.JWTService, error) {
-	signer, err := auth.NewJWTService(privateKeyPEM, "excalibase", cfg.AccessTTL)
+func newSigner(keys auth.KeySet, cfg config.Config) (*auth.JWTService, error) {
+	signer, err := auth.NewJWTService(keys.Current.PrivatePEM, "excalibase", cfg.AccessTTL)
 	if err != nil {
+		return nil, err
+	}
+	if err := signer.SetKeys(keys); err != nil {
 		return nil, err
 	}
 	signer.SetAudiencePrefix(cfg.AudiencePrefix)

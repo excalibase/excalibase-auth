@@ -36,6 +36,8 @@ func TestMain(m *testing.M) {
 	mockVault = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/vault/secrets/pki/signing/ring":
+			w.WriteHeader(http.StatusNotFound)
 		case r.URL.Path == "/vault/secrets/pki/signing/private":
 			json.NewEncoder(w).Encode(map[string]string{
 				"key":       privPEM,

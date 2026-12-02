@@ -26,7 +26,7 @@ func TestJWKSIsServedUnderThePublicAuthPrefix(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 			t.Fatalf("%s: content type %q", path, ct)
 		}
-		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age") {
+		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=30" {
 			t.Fatalf("%s: cache control %q", path, cc)
 		}
 		var set auth.JWKS

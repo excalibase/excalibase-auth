@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/ecdsa"
 	"crypto/hkdf"
 	"crypto/sha256"
 	"fmt"
@@ -12,7 +13,29 @@ const derivedKeyLength = 32
 // HKDF so it never has to be stored. Whoever holds the signing key can already
 // mint any session, so nothing new is exposed to them.
 func (s *JWTService) DerivedKey(purpose string) ([]byte, error) {
-	secret, err := s.privateKey.Bytes()
+	return deriveFrom(s.ring.Load().signer.private, purpose)
+}
+
+// DerivedKeys is the secret for purpose from every held key that has a
+// private half, the current key's first. A secret issued under one key must
+// still verify after a rotation moves it down the list.
+func (s *JWTService) DerivedKeys(purpose string) ([][]byte, error) {
+	var keys [][]byte
+	for _, key := range s.ring.Load().all {
+		if key.private == nil {
+			continue
+		}
+		derived, err := deriveFrom(key.private, purpose)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, derived)
+	}
+	return keys, nil
+}
+
+func deriveFrom(key *ecdsa.PrivateKey, purpose string) ([]byte, error) {
+	secret, err := key.Bytes()
 	if err != nil {
 		return nil, fmt.Errorf("encode signing key: %w", err)
 	}

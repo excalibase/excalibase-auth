@@ -16,6 +16,7 @@ import (
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/domain"
 	"github.com/excalibase/auth/internal/email"
+	"github.com/excalibase/auth/internal/emailotp"
 	"github.com/excalibase/auth/internal/metrics"
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/oauth"
@@ -84,9 +85,8 @@ type AuthHandler struct {
 	oauthHTTP      *http.Client
 	signInMaxAge   time.Duration
 
-	// Sign-in by emailed link or code (EXC-662); otpKey is nil, and the
-	// routes unavailable, if it could not be derived.
-	otpKey       []byte
+	// Sign-in by emailed link or code (EXC-662); the routes are unavailable
+	// while no key can be derived (otpIssueKey is nil).
 	otpLimits    store.OTPLimits
 	dispatchMail func(send func())
 
@@ -125,13 +125,6 @@ func NewAuthHandler(poolMgr *pool.Manager, jwtService *auth.JWTService, refreshE
 		guestInactiveAfter: DefaultGuestInactiveDays * 24 * time.Hour,
 		mfaLimits:          defaultMFALimits,
 		dispatchMail:       func(send func()) { go send() },
-	}
-	if jwtService != nil {
-		key, err := jwtService.DerivedKey(otpKeyPurpose)
-		if err != nil {
-			log.Printf("auth.otp.key_unavailable: email sign-in is off: %v", err)
-		}
-		h.otpKey = key
 	}
 	return h
 }
@@ -1070,4 +1063,38 @@ func poolFailure(err error) (int, error) {
 func writePoolFailure(w http.ResponseWriter, err error) {
 	status, message := poolFailure(err)
 	httpError(w, message.Error(), status)
+}
+
+// otpIssueKey is the key new email codes are made with, derived from the
+// current signing key on each use so a rotation takes effect at once; nil
+// when it cannot be derived, which turns the routes off.
+func (h *AuthHandler) otpIssueKey() []byte {
+	keys := h.otpKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys[0]
+}
+
+// otpCodeMatches checks a code against the key of every held signing key, so
+// a code issued before a promote still works until its key is retired.
+func (h *AuthHandler) otpCodeMatches(projectID, email, code, stored string) bool {
+	for _, key := range h.otpKeys() {
+		if emailotp.CodeMatches(key, projectID, email, code, stored) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *AuthHandler) otpKeys() [][]byte {
+	if h.jwtService == nil {
+		return nil
+	}
+	keys, err := h.jwtService.DerivedKeys(otpKeyPurpose)
+	if err != nil {
+		log.Printf("auth.otp.key_unavailable: email sign-in is off: %v", err)
+		return nil
+	}
+	return keys
 }

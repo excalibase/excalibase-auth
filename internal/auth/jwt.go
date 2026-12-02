@@ -1,13 +1,8 @@
 package auth
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/pem"
 	"fmt"
-	"math/big"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -117,31 +112,20 @@ type Claims struct {
 }
 
 type JWTService struct {
-	privateKey *ecdsa.PrivateKey
-	publicKey  *ecdsa.PublicKey
+	ring       atomic.Pointer[keyRing]
 	issuer     string
 	audPrefix  string
 	expSeconds int
 }
 
 func NewJWTService(privateKeyPEM string, issuer string, expSeconds int) (*JWTService, error) {
-	block, _ := pem.Decode([]byte(privateKeyPEM))
-	if block == nil {
-		return nil, fmt.Errorf("failed to decode PEM block")
-	}
-
-	priv, err := x509.ParseECPrivateKey(block.Bytes)
+	ring, err := buildKeyRing(KeySet{Current: KeyMaterial{PrivatePEM: privateKeyPEM}})
 	if err != nil {
-		return nil, fmt.Errorf("parse private key: %w", err)
+		return nil, err
 	}
-
-	return &JWTService{
-		privateKey: priv,
-		publicKey:  &priv.PublicKey,
-		issuer:     issuer,
-		audPrefix:  DefaultAudiencePrefix,
-		expSeconds: expSeconds,
-	}, nil
+	svc := &JWTService{issuer: issuer, audPrefix: DefaultAudiencePrefix, expSeconds: expSeconds}
+	svc.ring.Store(ring)
+	return svc, nil
 }
 
 // SetAudiencePrefix overrides the prefix used to build the `aud` claim. An
@@ -176,7 +160,10 @@ func (s *JWTService) Sign(claims Claims) (string, error) {
 			mc[name] = value
 		}
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodES256, mc).SignedString(s.privateKey)
+	signer := s.ring.Load().signer
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, mc)
+	token.Header["kid"] = signer.kid
+	return token.SignedString(signer.private)
 }
 
 // PublicClaims are the claims Sign writes, without the times it stamps: what a
@@ -235,46 +222,23 @@ func allowedRolesClaim(roles []string) []string {
 	return roles
 }
 
-// PublicKeyJWKS returns the JWKS representation of the EC public key.
+// PublicKeyJWKS returns the JWKS representation of every published EC public key.
 func (s *JWTService) PublicKeyJWKS() JWKS {
-	pub := s.publicKey
-	byteLen := (pub.Curve.Params().BitSize + 7) / 8
-	x := padBytes(pub.X.Bytes(), byteLen)
-	y := padBytes(pub.Y.Bytes(), byteLen)
-
-	crv := "P-256"
-	if pub.Curve == elliptic.P384() {
-		crv = "P-384"
-	} else if pub.Curve == elliptic.P521() {
-		crv = "P-521"
+	keys := s.ring.Load().all
+	set := JWKS{Keys: make([]JWK, 0, len(keys))}
+	for _, key := range keys {
+		set.Keys = append(set.Keys, JWK{
+			Kty: "EC",
+			Crv: "P-256",
+			X:   key.x,
+			Y:   key.y,
+			Use: "sig",
+			Alg: "ES256",
+			Kid: key.kid,
+		})
 	}
-
-	return JWKS{
-		Keys: []JWK{
-			{
-				Kty: "EC",
-				Crv: crv,
-				X:   base64.RawURLEncoding.EncodeToString(x),
-				Y:   base64.RawURLEncoding.EncodeToString(y),
-				Use: "sig",
-				Alg: "ES256",
-				Kid: "excalibase-auth-key",
-			},
-		},
-	}
+	return set
 }
-
-func padBytes(b []byte, size int) []byte {
-	if len(b) >= size {
-		return b
-	}
-	padded := make([]byte, size)
-	copy(padded[size-len(b):], b)
-	return padded
-}
-
-// ensure big is used (imported for padBytes via math/big)
-var _ = (*big.Int)(nil)
 
 // audienceClaim normalises the `aud` claim, which RFC 7519 permits as either a
 // single string or an array of strings, into a slice.
@@ -309,12 +273,8 @@ func stringsClaim(raw interface{}) []string {
 func (s *JWTService) Verify(tokenString string) (*Claims, error) {
 	// Pin ES256 explicitly via WithValidMethods — a bare *SigningMethodECDSA check
 	// would also accept ES384/ES512, and this closes any alg-confusion ambiguity.
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return s.publicKey, nil
-	}, jwt.WithValidMethods([]string{"ES256"}))
+	ring := s.ring.Load()
+	token, err := jwt.Parse(tokenString, ring.keyfunc, jwt.WithValidMethods([]string{"ES256"}))
 	if err != nil {
 		return nil, fmt.Errorf("parse token: %w", err)
 	}

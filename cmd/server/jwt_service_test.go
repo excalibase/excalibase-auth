@@ -18,7 +18,7 @@ func TestNewSigner_TokenLivesForAccessTTL(t *testing.T) {
 	b, _ := x509.MarshalECPrivateKey(priv)
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}))
 
-	signer, err := newSigner(keyPEM, config.Config{AccessTTL: 1234})
+	signer, err := newSigner(auth.KeySet{Current: auth.KeyMaterial{PrivatePEM: keyPEM}}, config.Config{AccessTTL: 1234})
 	if err != nil {
 		t.Fatalf("newSigner: %v", err)
 	}
