@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -200,5 +202,60 @@ func TestACurrentKeyWithoutItsPrivateHalfIsRefused(t *testing.T) {
 	}
 	if _, err := svc.Sign(signClaims()); err != nil {
 		t.Fatalf("the held key must still sign: %v", err)
+	}
+}
+
+type testClock struct{ now time.Time }
+
+func (c *testClock) Now() time.Time { return c.now }
+
+// Keys that are not reloaded for longer than the bound are not trusted: after an emergency, an auth pod
+// that cannot reach the control plane must stop verifying (and signing) rather than honour a retired key.
+func TestKeysOlderThanTheBoundAreRefusedUntilReloaded(t *testing.T) {
+	key := newTestKey(t)
+	svc := ringService(t, KeySet{Current: key.material()})
+	clock := &testClock{now: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
+	svc.now = clock.Now
+	svc.SetMaxKeyAge(5 * time.Minute)
+	if err := svc.SetKeys(KeySet{Current: key.material()}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := svc.Sign(signClaims())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock.now = clock.now.Add(5*time.Minute - time.Second)
+	if _, err := svc.Verify(raw); err != nil {
+		t.Fatalf("inside the bound: %v", err)
+	}
+	clock.now = clock.now.Add(2 * time.Second)
+	if _, err := svc.Verify(raw); !errors.Is(err, ErrKeysStale) {
+		t.Fatalf("verify past the bound = %v, want ErrKeysStale", err)
+	}
+	if _, err := svc.Sign(signClaims()); !errors.Is(err, ErrKeysStale) {
+		t.Fatalf("sign past the bound = %v, want ErrKeysStale", err)
+	}
+	if _, err := svc.DerivedKey("email-otp"); !errors.Is(err, ErrKeysStale) {
+		t.Fatalf("derived key past the bound = %v", err)
+	}
+	if svc.KeysFresh() {
+		t.Fatal("KeysFresh must be false past the bound")
+	}
+	if err := svc.SetKeys(KeySet{Current: key.material()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Verify(raw); err != nil {
+		t.Fatalf("a reload must restore service: %v", err)
+	}
+}
+
+func TestAServiceWithNoBoundNeverGoesStale(t *testing.T) {
+	svc := ringService(t, KeySet{Current: newTestKey(t).material()})
+	clock := &testClock{now: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
+	svc.now = clock.Now
+	clock.now = clock.now.Add(1000 * time.Hour)
+	if !svc.KeysFresh() {
+		t.Fatal("no bound set: keys stay fresh")
 	}
 }

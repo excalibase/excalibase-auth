@@ -112,7 +112,12 @@ type Claims struct {
 }
 
 type JWTService struct {
-	ring       atomic.Pointer[keyRing]
+	ring atomic.Pointer[keyRing]
+	// loadedAt is when the held keys were last confirmed against the control plane (unix nanoseconds).
+	loadedAt atomic.Int64
+	// maxKeyAge is how long held keys are trusted without a reload; zero means no bound.
+	maxKeyAge  time.Duration
+	now        func() time.Time
 	issuer     string
 	audPrefix  string
 	expSeconds int
@@ -123,8 +128,9 @@ func NewJWTService(privateKeyPEM string, issuer string, expSeconds int) (*JWTSer
 	if err != nil {
 		return nil, err
 	}
-	svc := &JWTService{issuer: issuer, audPrefix: DefaultAudiencePrefix, expSeconds: expSeconds}
+	svc := &JWTService{issuer: issuer, audPrefix: DefaultAudiencePrefix, expSeconds: expSeconds, now: time.Now}
 	svc.ring.Store(ring)
+	svc.loadedAt.Store(svc.clock().UnixNano())
 	return svc, nil
 }
 
@@ -160,7 +166,11 @@ func (s *JWTService) Sign(claims Claims) (string, error) {
 			mc[name] = value
 		}
 	}
-	signer := s.ring.Load().signer
+	ring, err := s.freshRing()
+	if err != nil {
+		return "", err
+	}
+	signer := ring.signer
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, mc)
 	token.Header["kid"] = signer.kid
 	return token.SignedString(signer.private)
@@ -273,7 +283,10 @@ func stringsClaim(raw interface{}) []string {
 func (s *JWTService) Verify(tokenString string) (*Claims, error) {
 	// Pin ES256 explicitly via WithValidMethods — a bare *SigningMethodECDSA check
 	// would also accept ES384/ES512, and this closes any alg-confusion ambiguity.
-	ring := s.ring.Load()
+	ring, err := s.freshRing()
+	if err != nil {
+		return nil, err
+	}
 	token, err := jwt.Parse(tokenString, ring.keyfunc, jwt.WithValidMethods([]string{"ES256"}))
 	if err != nil {
 		return nil, fmt.Errorf("parse token: %w", err)

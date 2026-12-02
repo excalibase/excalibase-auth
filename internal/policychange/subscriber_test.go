@@ -2,6 +2,7 @@ package policychange
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,5 +174,36 @@ func TestStartHasClearedEveryCacheWhenItReturnsConnected(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if _, all := evictor.snapshot(); all != 1 {
 		t.Fatalf("the connect callback cleared again: EvictAll ran %d times", all)
+	}
+}
+
+// The control plane signals a rotation on a subject of its own, so every auth pod reloads its keys at once.
+func TestASigningKeysSignalRunsTheTriggerAndNothingElseDoes(t *testing.T) {
+	server := natsfake.Start(t)
+	evictor := &recordingEvictor{}
+	subscriber, err := Start(server.URL(), []Evictor{evictor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(subscriber.Close)
+	server.WaitSubscribed("policies.proj-1.changed")
+	var fired atomic.Int32
+	if err := subscriber.OnSigningKeysChanged(func() { fired.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	server.WaitSubscribed("signing-keys.changed")
+
+	server.Publish("policies.proj-1.changed", []byte(`{"kind":"suspension"}`))
+	server.Publish("signing-keys.changed", []byte(`{"kind":"signing_keys"}`))
+	waitFor(t, "the trigger to fire", func() bool { return fired.Load() == 1 })
+	if evicted, _ := evictor.snapshot(); len(evicted) != 1 {
+		t.Fatalf("a signing-keys signal must not evict projects: %v", evicted)
+	}
+}
+
+func TestWithoutABusTheSigningKeysTriggerIsANoOp(t *testing.T) {
+	var subscriber *Subscriber
+	if err := subscriber.OnSigningKeysChanged(func() { t.Fatal("fired") }); err != nil {
+		t.Fatal(err)
 	}
 }

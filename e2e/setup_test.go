@@ -23,7 +23,31 @@ var (
 	authServerURL string
 	mockVault     *httptest.Server
 	authProcess   *exec.Cmd
+	previousKey   *ecdsa.PrivateKey
+	ringJSON      string
 )
+
+type ringEntry struct {
+	Private string `json:"private"`
+	Public  string `json:"public"`
+}
+
+func ringEntryFor(key *ecdsa.PrivateKey) ringEntry {
+	privDER, _ := x509.MarshalECPrivateKey(key)
+	pubDER, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	return ringEntry{
+		Private: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privDER})),
+		Public:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})),
+	}
+}
+
+func mustRing(current, previous *ecdsa.PrivateKey) string {
+	encoded, err := json.Marshal(map[string]ringEntry{"current": ringEntryFor(current), "previous": ringEntryFor(previous)})
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
 
 // TestMain starts real PG (docker-compose), mock vault, and real auth binary
 func TestMain(m *testing.M) {
@@ -31,13 +55,16 @@ func TestMain(m *testing.M) {
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	privBytes, _ := x509.MarshalECPrivateKey(priv)
 	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privBytes}))
+	// The vault serves a real ring: the key that signs and a previous key that only verifies (EXC-17).
+	previousKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ringJSON = mustRing(priv, previousKey)
 
 	// 2. Start mock vault (returns PG creds + signing key)
 	mockVault = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/vault/secrets/pki/signing/ring":
-			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"ring": ringJSON})
 		case r.URL.Path == "/vault/secrets/pki/signing/private":
 			json.NewEncoder(w).Encode(map[string]string{
 				"key":       privPEM,

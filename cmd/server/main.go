@@ -48,8 +48,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to init JWT service: %v", err)
 	}
+	// Keys not confirmed within the bound are refused, so a pod cut off from the control plane cannot keep
+	// honouring a key an emergency rotation retired.
+	jwtService.SetMaxKeyAge(keyMaxAge)
+	keySignal := make(chan struct{}, 1)
 	go watchKeySet(keyReloadInterval, func() (auth.KeySet, error) { return fetchKeySet(cfg.ProvisioningURL, tokens) },
-		jwtService.SetKeys, log.Printf, make(chan struct{}))
+		jwtService.SetKeys, log.Printf, keySignal, make(chan struct{}))
 
 	// Pool manager (multi-tenant connection cache)
 	poolMgr := pool.NewManager(cfg.ProvisioningURL, tokens, projectCacheTTL)
@@ -60,8 +64,18 @@ func main() {
 	// A suspended project's cached info and pool are dropped when the control
 	// plane announces it, not when their TTL runs out (EXC-845).
 	projectOrigins := cors.NewProvisioningProvider(cfg.ProvisioningURL, tokens, cfg.ProjectCORSTTL)
-	if _, err := startPolicyChanges(cfg.NatsURL, poolMgr, projectOrigins); err != nil {
+	changes, err := startPolicyChanges(cfg.NatsURL, poolMgr, projectOrigins)
+	if err != nil {
 		log.Fatalf("policy-change subscriber: %v", err)
+	}
+	// A rotation reloads the keys at once; the timer is the fallback for a signal that never arrived.
+	if err := changes.OnSigningKeysChanged(func() {
+		select {
+		case keySignal <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		log.Fatalf("signing-key signal: %v", err)
 	}
 
 	// Handler

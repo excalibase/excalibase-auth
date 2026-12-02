@@ -28,6 +28,10 @@ const ringPath = "/vault/secrets/pki/signing/ring"
 
 const keyReloadInterval = time.Minute
 
+// keyMaxAge is how long held keys are trusted without a successful reload: five reload intervals, so a
+// vault restart or a missed tick is ridden out, and the worst case after an emergency is bounded.
+const keyMaxAge = 5 * time.Minute
+
 // waitForKeySet fetches the signing keys, waiting as long as the vault is
 // sealed: with manual unseal (EXC-579) a sealed vault is the normal state
 // after a platform restart. Auth stays unready and logs why; any other
@@ -108,15 +112,33 @@ func reloadKeys(fetch func() (auth.KeySet, error), apply func(auth.KeySet) error
 	}
 }
 
+// signalSettle is how long a burst of rotation signals is gathered into one reload.
+const signalSettle = 200 * time.Millisecond
+
 // watchKeySet reloads the keys every interval (with up to a fifth of jitter, so replicas do not
-// ask in step) until stop is closed.
+// ask in step) and at once when the control plane signals a rotation, until stop is closed.
 func watchKeySet(interval time.Duration, fetch func() (auth.KeySet, error), apply func(auth.KeySet) error,
-	logf func(string, ...interface{}), stop <-chan struct{}) {
+	logf func(string, ...interface{}), signal <-chan struct{}, stop <-chan struct{}) {
 	for {
 		wait := interval + time.Duration(rand.Int64N(int64(interval/5)+1))
 		select {
 		case <-stop:
 			return
+		case <-signal:
+			// Let the rest of a burst arrive and drop it, so five signals are one read.
+			select {
+			case <-time.After(signalSettle):
+			case <-stop:
+				return
+			}
+			for drained := false; !drained; {
+				select {
+				case <-signal:
+				default:
+					drained = true
+				}
+			}
+			reloadKeys(fetch, apply, logf)
 		case <-time.After(wait):
 			reloadKeys(fetch, apply, logf)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"sync/atomic"
 
 	"github.com/excalibase/auth/internal/auth"
 	"net/http"
@@ -136,5 +137,34 @@ func TestReloadKeys_ALogsAnApplyRefusalAndMovesOn(t *testing.T) {
 		func(auth.KeySet) error { return errors.New("refused") }, func(string, ...interface{}) { logged++ })
 	if logged != 1 {
 		t.Fatalf("logged = %d", logged)
+	}
+}
+
+// A rotation signal reloads at once instead of waiting for the interval, and a burst of signals does not
+// become a burst of vault reads.
+func TestWatchKeySet_ASignalReloadsAtOnceAndABurstIsOneRead(t *testing.T) {
+	var fetches atomic.Int32
+	fetch := func() (auth.KeySet, error) {
+		fetches.Add(1)
+		return auth.KeySet{Current: auth.KeyMaterial{PrivatePEM: "A"}}, nil
+	}
+	signal, stop := make(chan struct{}, 8), make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		watchKeySet(time.Hour, fetch, func(auth.KeySet) error { return nil }, func(string, ...interface{}) {}, signal, stop)
+		close(done)
+	}()
+	for range 5 {
+		signal <- struct{}{}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for fetches.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(4 * signalSettle)
+	close(stop)
+	<-done
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("fetches = %d, want 1 for a burst of 5 signals and an hour-long interval", got)
 	}
 }

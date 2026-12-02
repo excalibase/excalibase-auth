@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -130,7 +131,34 @@ func (s *JWTService) SetKeys(set KeySet) error {
 		return err
 	}
 	s.ring.Store(ring)
+	s.loadedAt.Store(s.clock().UnixNano())
 	return nil
+}
+
+// ErrKeysStale: the held keys were not confirmed against the control plane within the bound, so they may
+// include a key that has since been retired.
+var ErrKeysStale = errors.New("signing keys could not be refreshed in time; refusing to use them")
+
+// SetMaxKeyAge bounds how long held keys are trusted without a successful reload. Zero lifts the bound.
+func (s *JWTService) SetMaxKeyAge(age time.Duration) { s.maxKeyAge = age }
+
+// KeysFresh reports whether the held keys are inside the bound.
+func (s *JWTService) KeysFresh() bool {
+	return s.maxKeyAge <= 0 || s.clock().Sub(time.Unix(0, s.loadedAt.Load())) < s.maxKeyAge
+}
+
+func (s *JWTService) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
+}
+
+func (s *JWTService) freshRing() (*keyRing, error) {
+	if !s.KeysFresh() {
+		return nil, ErrKeysStale
+	}
+	return s.ring.Load(), nil
 }
 
 // keyfunc picks the verification key by the token's kid. A token with no kid
