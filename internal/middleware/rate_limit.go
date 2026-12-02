@@ -232,14 +232,19 @@ func (rl *RateLimits) Token(next http.Handler) http.Handler {
 
 // PasswordLockedOut is whether an address used up its failed password checks;
 // a password checked on another route shares the sign-in lock. A lock it
-// cannot read counts as locked.
-func (rl *RateLimits) PasswordLockedOut(ctx context.Context, address string) bool {
+// cannot read is an error, which callers must refuse (see RefuseUncounted).
+func (rl *RateLimits) PasswordLockedOut(ctx context.Context, address string) (bool, error) {
 	decision, err := rl.loginFailures.Exhausted(ctx, ratelimit.IdentityKey(address))
 	if err != nil {
-		logStoreFailure(routeLogin, err)
-		return true
+		return false, err
 	}
-	return decision.Blocked()
+	return decision.Blocked(), nil
+}
+
+// RefuseUncounted answers 503 with Retry-After for a limit the store could
+// not read, for routes that check limits outside the middleware.
+func RefuseUncounted(w http.ResponseWriter, err error) {
+	refuseUncounted(w, routeLogin, err)
 }
 
 // RecordPasswordCheck charges a failed check to the address or clears its count.

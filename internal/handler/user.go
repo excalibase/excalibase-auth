@@ -241,9 +241,16 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
-	if h.limits != nil && h.limits.PasswordLockedOut(r.Context(), account.Email) {
-		httpError(w, codeRateLimited, http.StatusTooManyRequests)
-		return false
+	if h.limits != nil {
+		locked, err := h.limits.PasswordLockedOut(r.Context(), account.Email)
+		if err != nil {
+			middleware.RefuseUncounted(w, err)
+			return false
+		}
+		if locked {
+			httpError(w, codeRateLimited, http.StatusTooManyRequests)
+			return false
+		}
 	}
 	matched, err := h.checkPassword(r.Context(), *current, account.PasswordHash)
 	if err != nil {
