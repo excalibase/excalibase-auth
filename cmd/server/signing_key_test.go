@@ -40,7 +40,7 @@ func TestWaitForKeySet_WaitsWhileTheVaultIsSealed(t *testing.T) {
 	defer server.Close()
 
 	var logged []string
-	keys, err := waitForKeySet(server.URL, fixedToken("svc"), func(time.Duration) {},
+	keys, err := waitForKeySet(newKeyLoader(server.URL, fixedToken("svc")), func(time.Duration) {},
 		func(format string, args ...interface{}) { logged = append(logged, format) })
 	if err != nil {
 		t.Fatalf("waitForKeySet: %v", err)
@@ -58,7 +58,7 @@ func TestWaitForKeySet_OtherFailuresStillStopTheStart(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer server.Close()
-	if _, err := waitForKeySet(server.URL, fixedToken("svc"), func(time.Duration) {},
+	if _, err := waitForKeySet(newKeyLoader(server.URL, fixedToken("svc")), func(time.Duration) {},
 		func(string, ...interface{}) {}); err == nil {
 		t.Fatal("a 403 must stop the start")
 	}
@@ -84,7 +84,7 @@ func vaultServing(t *testing.T, ringStatus int, ring string) *httptest.Server {
 
 func TestFetchKeySet_ReadsTheWholeRing(t *testing.T) {
 	server := vaultServing(t, http.StatusOK, ringBody)
-	keys, err := fetchKeySet(server.URL, fixedToken("svc"))
+	keys, err := newKeyLoader(server.URL, fixedToken("svc")).load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestFetchKeySet_ReadsTheWholeRing(t *testing.T) {
 
 func TestFetchKeySet_NoRingMeansAnInstallThatNeverRotated(t *testing.T) {
 	server := vaultServing(t, http.StatusNotFound, "")
-	keys, err := fetchKeySet(server.URL, fixedToken("svc"))
+	keys, err := newKeyLoader(server.URL, fixedToken("svc")).load()
 	if err != nil || keys.Current.PrivatePEM != "LEGACY" || keys.Staged != nil || keys.Previous != nil {
 		t.Fatalf("keys=%+v err=%v", keys, err)
 	}
@@ -108,7 +108,7 @@ func TestFetchKeySet_AnUnreadableRingNeverFallsBackToTheLegacyKey(t *testing.T) 
 		"no current key": vaultServing(t, http.StatusOK, `{"ring":"{}"}`),
 		"forbidden":      vaultServing(t, http.StatusForbidden, ""),
 	} {
-		if _, err := fetchKeySet(server.URL, fixedToken("svc")); err == nil {
+		if _, err := newKeyLoader(server.URL, fixedToken("svc")).load(); err == nil {
 			t.Errorf("%s: must be an error, not the legacy key", name)
 		}
 	}
@@ -166,5 +166,75 @@ func TestWatchKeySet_ASignalReloadsAtOnceAndABurstIsOneRead(t *testing.T) {
 	<-done
 	if got := fetches.Load(); got != 1 {
 		t.Fatalf("fetches = %d, want 1 for a burst of 5 signals and an hour-long interval", got)
+	}
+}
+
+// The legacy leaves are only a stand-in for a ring that was never written. Once the ring has been read,
+// a 404 on it (a restored backup, a wiped path) must keep the held keys: the legacy key may be a retired one,
+// for instance when a rotation wrote the ring but its mirror to the legacy leaves failed.
+func TestKeyLoader_ARingThatVanishesNeverFallsBackToTheLegacyKey(t *testing.T) {
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ringPath {
+			w.WriteHeader(status)
+			if status == http.StatusOK {
+				_, _ = w.Write([]byte(ringBody))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"key":"LEGACY-STALE"}`))
+	}))
+	t.Cleanup(server.Close)
+	loader := newKeyLoader(server.URL, fixedToken("svc"))
+	if keys, err := loader.load(); err != nil || keys.Current.PrivatePEM != "PRIV2" {
+		t.Fatalf("first load: %+v %v", keys, err)
+	}
+	status = http.StatusNotFound
+	keys, err := loader.reload()
+	if err == nil || keys.Current.PrivatePEM == "LEGACY-STALE" {
+		t.Fatalf("reload after the ring vanished = %+v, %v: want an error and no legacy key", keys, err)
+	}
+}
+
+func TestKeyLoader_AnInstallThatNeverRotatedKeepsReadingTheLegacyKeyUntilARingAppears(t *testing.T) {
+	status := http.StatusNotFound
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ringPath {
+			w.WriteHeader(status)
+			if status == http.StatusOK {
+				_, _ = w.Write([]byte(ringBody))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"key":"LEGACY"}`))
+	}))
+	t.Cleanup(server.Close)
+	loader := newKeyLoader(server.URL, fixedToken("svc"))
+	for range 2 {
+		if keys, err := loader.reload(); err != nil || keys.Current.PrivatePEM != "LEGACY" {
+			t.Fatalf("legacy reload: %+v %v", keys, err)
+		}
+	}
+	status = http.StatusOK
+	if keys, err := loader.reload(); err != nil || keys.Current.PrivatePEM != "PRIV2" {
+		t.Fatalf("the first rotation's ring must be picked up: %+v %v", keys, err)
+	}
+	status = http.StatusNotFound
+	if _, err := loader.reload(); err == nil {
+		t.Fatal("once a ring was read, its disappearance is an error")
+	}
+}
+
+func TestKeyReloadInterval_DefaultsToAMinuteAndRefusesNonsense(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": time.Minute, "1": time.Second, "30": 30 * time.Second} {
+		got, err := keyReloadIntervalFrom(value)
+		if err != nil || got != want {
+			t.Errorf("%q: %v %v, want %v", value, got, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "-5", "abc", "1.5", "86401"} {
+		if _, err := keyReloadIntervalFrom(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
 	}
 }

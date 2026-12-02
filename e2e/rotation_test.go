@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	rotationProject = "test-org/my-app"
+	rotationProject = "my-app"
 	rotationPath    = "/auth/test-org/my-app"
 )
 
@@ -114,4 +114,80 @@ func TestE2E_KeyRingSignsWithAKidAndVerifiesThePreviousKey(t *testing.T) {
 	if validates(t, signWith(t, previousKey, "not-a-published-kid")) {
 		t.Fatal("an unpublished kid must not validate")
 	}
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func eventually(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func loginKid(t *testing.T, email string) (token, kid string) {
+	t.Helper()
+	resp := post(t, rotationPath+"/login", map[string]string{"email": email, "password": "Pass1234"})
+	assertStatus(t, resp, 200)
+	token = decode(t, resp)["accessToken"].(string)
+	parsed, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, _ = parsed.Header["kid"].(string)
+	return token, kid
+}
+
+// A whole rotation as the control plane writes it to the vault: stage publishes a key without signing,
+// promote makes it sign and keeps the old one to verify, retire drops the old one. Auth is never restarted.
+func TestE2E_StagePromoteRetireReachesAuthWithoutARestart(t *testing.T) {
+	post(t, rotationPath+"/register", map[string]string{
+		"email": "rotating@example.com", "password": "Pass1234", "fullName": "Rotating",
+	}).Body.Close()
+	servedRing.set(currentKey, nil, previousKey)
+	eventually(t, "the starting ring", func() bool { return len(publishedKids(t)) == 2 })
+	oldToken, oldKid := loginKid(t, "rotating@example.com")
+
+	staged := newKey(t)
+	servedRing.set(currentKey, staged, previousKey)
+	eventually(t, "the staged key to be published", func() bool { return len(publishedKids(t)) == 3 })
+	if _, kid := loginKid(t, "rotating@example.com"); kid != oldKid {
+		t.Fatalf("a staged key must not sign: kid %s, want %s", kid, oldKid)
+	}
+
+	servedRing.set(staged, nil, currentKey)
+	var newKid string
+	eventually(t, "the staged key to sign", func() bool {
+		_, newKid = loginKid(t, "rotating@example.com")
+		return newKid != oldKid
+	})
+	if !validates(t, oldToken) {
+		t.Fatal("a token signed before the promote must still validate")
+	}
+	if !publishedKids(t)[oldKid] || !publishedKids(t)[newKid] {
+		t.Fatalf("both keys must be published after the promote: %v", publishedKids(t))
+	}
+
+	servedRing.set(staged, nil, nil)
+	eventually(t, "the old key to be retired", func() bool { return !publishedKids(t)[oldKid] })
+	if validates(t, oldToken) {
+		t.Fatal("a token signed by the retired key must stop validating")
+	}
+	if tokenNow, kid := loginKid(t, "rotating@example.com"); kid != newKid || !validates(t, tokenNow) {
+		t.Fatalf("login after the retire: kid %s want %s", kid, newKid)
+	}
+	currentKey = staged
+	servedRing.set(currentKey, nil, previousKey)
 }

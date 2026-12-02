@@ -15,11 +15,11 @@ func TestDerivedKeyIsStablePerPurposeAndSigningKey(t *testing.T) {
 	other, _ := NewJWTService(testKeyPEM(t), "excalibase", 60)
 
 	derive := func(s *JWTService, purpose string) []byte {
-		key, err := s.DerivedKey(purpose)
-		if err != nil {
-			t.Fatal(err)
+		keys, err := s.DerivedKeys(purpose)
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("keys=%d err=%v", len(keys), err)
 		}
-		return key
+		return keys[0]
 	}
 	key := derive(first, "email-otp")
 	if len(key) != 32 || !bytes.Equal(key, derive(again, "email-otp")) {

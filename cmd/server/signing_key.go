@@ -7,7 +7,9 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/excalibase/auth/internal/auth"
@@ -28,6 +30,19 @@ const ringPath = "/vault/secrets/pki/signing/ring"
 
 const keyReloadInterval = time.Minute
 
+// keyReloadIntervalFrom reads SIGNING_KEY_RELOAD_SECONDS: blank is the default minute, anything but whole
+// seconds between 1 and a day is refused. The e2e suite shortens it to watch a rotation reach auth.
+func keyReloadIntervalFrom(value string) (time.Duration, error) {
+	if value == "" {
+		return keyReloadInterval, nil
+	}
+	seconds, err := strconv.Atoi(value)
+	if err != nil || seconds < 1 || seconds > 86400 {
+		return 0, fmt.Errorf("SIGNING_KEY_RELOAD_SECONDS %q must be whole seconds between 1 and 86400", value)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
 // keyMaxAge is how long held keys are trusted without a successful reload: five reload intervals, so a
 // vault restart or a missed tick is ridden out, and the worst case after an emergency is bounded.
 const keyMaxAge = 5 * time.Minute
@@ -36,11 +51,11 @@ const keyMaxAge = 5 * time.Minute
 // sealed: with manual unseal (EXC-579) a sealed vault is the normal state
 // after a platform restart. Auth stays unready and logs why; any other
 // failure still stops the start.
-func waitForKeySet(provisioningURL string, tokens token.Source, sleep func(time.Duration),
+func waitForKeySet(loader *keyLoader, sleep func(time.Duration),
 	logf func(string, ...interface{})) (auth.KeySet, error) {
 	delay := sealedRetryFirst
 	for {
-		keys, err := fetchKeySet(provisioningURL, tokens)
+		keys, err := loader.load()
 		if !errors.Is(err, errVaultSealed) {
 			return keys, err
 		}
@@ -65,13 +80,30 @@ func (k ringKeyJSON) material() auth.KeyMaterial {
 	return auth.KeyMaterial{PrivatePEM: k.Private, PublicPEM: k.Public}
 }
 
-// fetchKeySet reads the key ring; a vault with no ring is an install that
-// never rotated and has only the one legacy key. A ring that cannot be read
-// is an error, never a fallback to the legacy key.
-func fetchKeySet(provisioningURL string, tokens token.Source) (auth.KeySet, error) {
-	data, err := vaultGet(provisioningURL+ringPath, tokens)
+// keyLoader reads the key ring from the control plane's vault. A vault with no ring is an install that never
+// rotated and has only the one legacy key, and the loader falls back to it only while no ring has ever been read:
+// a ring that was there and is gone (a restored backup, a wiped path) is an error that keeps the held keys,
+// since the legacy leaves may hold a key a rotation already retired.
+type keyLoader struct {
+	provisioningURL string
+	tokens          token.Source
+	ringSeen        atomic.Bool
+}
+
+func newKeyLoader(provisioningURL string, tokens token.Source) *keyLoader {
+	return &keyLoader{provisioningURL: provisioningURL, tokens: tokens}
+}
+
+var errRingVanished = errors.New("the signing ring was readable before and is gone: keeping the held keys, not falling back to the legacy key")
+
+// load reads the ring; a ring that cannot be read is an error, never a fallback to the legacy key.
+func (l *keyLoader) load() (auth.KeySet, error) {
+	data, err := vaultGet(l.provisioningURL+ringPath, l.tokens)
 	if errors.Is(err, errVaultNotFound) {
-		legacy, legacyErr := fetchSigningKey(provisioningURL, tokens)
+		if l.ringSeen.Load() {
+			return auth.KeySet{}, errRingVanished
+		}
+		legacy, legacyErr := fetchSigningKey(l.provisioningURL, l.tokens)
 		if legacyErr != nil {
 			return auth.KeySet{}, legacyErr
 		}
@@ -80,8 +112,20 @@ func fetchKeySet(provisioningURL string, tokens token.Source) (auth.KeySet, erro
 	if err != nil {
 		return auth.KeySet{}, err
 	}
+	keys, err := decodeRing(data["ring"])
+	if err != nil {
+		return auth.KeySet{}, err
+	}
+	l.ringSeen.Store(true)
+	return keys, nil
+}
+
+// reload is load for the timer: the same read, named for what the watcher does with it.
+func (l *keyLoader) reload() (auth.KeySet, error) { return l.load() }
+
+func decodeRing(encoded string) (auth.KeySet, error) {
 	var ring ringJSON
-	if err := json.Unmarshal([]byte(data["ring"]), &ring); err != nil {
+	if err := json.Unmarshal([]byte(encoded), &ring); err != nil {
 		return auth.KeySet{}, fmt.Errorf("decode signing ring: %w", err)
 	}
 	if ring.Current.Private == "" {

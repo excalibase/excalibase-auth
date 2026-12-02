@@ -39,7 +39,8 @@ func main() {
 	}
 
 	// Fetch the signing keys from the vault, then keep them current: a rotation never restarts auth.
-	keySet, err := waitForKeySet(cfg.ProvisioningURL, tokens, time.Sleep, log.Printf)
+	keyLoader := newKeyLoader(cfg.ProvisioningURL, tokens)
+	keySet, err := waitForKeySet(keyLoader, time.Sleep, log.Printf)
 	if err != nil {
 		log.Fatalf("Failed to fetch signing key from vault: %v", err)
 	}
@@ -52,7 +53,11 @@ func main() {
 	// honouring a key an emergency rotation retired.
 	jwtService.SetMaxKeyAge(keyMaxAge)
 	keySignal := make(chan struct{}, 1)
-	go watchKeySet(keyReloadInterval, func() (auth.KeySet, error) { return fetchKeySet(cfg.ProvisioningURL, tokens) },
+	reloadEvery, err := keyReloadIntervalFrom(os.Getenv("SIGNING_KEY_RELOAD_SECONDS"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	go watchKeySet(reloadEvery, keyLoader.reload,
 		jwtService.SetKeys, log.Printf, keySignal, make(chan struct{}))
 
 	// Pool manager (multi-tenant connection cache)

@@ -9,19 +9,10 @@ import (
 
 const derivedKeyLength = 32
 
-// DerivedKey is a secret for one purpose, drawn from the signing key with
+// DerivedKeys is a secret for one purpose from every held key that has a
+// private half, the current key's first; each is drawn from its signing key with
 // HKDF so it never has to be stored. Whoever holds the signing key can already
-// mint any session, so nothing new is exposed to them.
-func (s *JWTService) DerivedKey(purpose string) ([]byte, error) {
-	ring, err := s.freshRing()
-	if err != nil {
-		return nil, err
-	}
-	return deriveFrom(ring.signer.private, purpose)
-}
-
-// DerivedKeys is the secret for purpose from every held key that has a
-// private half, the current key's first. A secret issued under one key must
+// mint any session, so nothing new is exposed to them. A secret issued under one key must
 // still verify after a rotation moves it down the list.
 func (s *JWTService) DerivedKeys(purpose string) ([][]byte, error) {
 	ring, err := s.freshRing()

@@ -176,9 +176,9 @@ func TestDerivedKeysCoverEveryKeyWithPrivateMaterialCurrentFirst(t *testing.T) {
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("keys=%d err=%v", len(keys), err)
 	}
-	onlyNew, _ := ringService(t, KeySet{Current: newKey.material()}).DerivedKey("email-otp v1")
-	onlyOld, _ := ringService(t, KeySet{Current: oldKey.material()}).DerivedKey("email-otp v1")
-	if !bytes.Equal(keys[0], onlyNew) || !bytes.Equal(keys[1], onlyOld) {
+	onlyNew, _ := ringService(t, KeySet{Current: newKey.material()}).DerivedKeys("email-otp v1")
+	onlyOld, _ := ringService(t, KeySet{Current: oldKey.material()}).DerivedKeys("email-otp v1")
+	if !bytes.Equal(keys[0], onlyNew[0]) || !bytes.Equal(keys[1], onlyOld[0]) {
 		t.Fatal("derived keys must be the current key's first, then the others'")
 	}
 }
@@ -236,8 +236,8 @@ func TestKeysOlderThanTheBoundAreRefusedUntilReloaded(t *testing.T) {
 	if _, err := svc.Sign(signClaims()); !errors.Is(err, ErrKeysStale) {
 		t.Fatalf("sign past the bound = %v, want ErrKeysStale", err)
 	}
-	if _, err := svc.DerivedKey("email-otp"); !errors.Is(err, ErrKeysStale) {
-		t.Fatalf("derived key past the bound = %v", err)
+	if _, err := svc.DerivedKeys("email-otp"); !errors.Is(err, ErrKeysStale) {
+		t.Fatalf("derived keys past the bound = %v", err)
 	}
 	if svc.KeysFresh() {
 		t.Fatal("KeysFresh must be false past the bound")

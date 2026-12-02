@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"github.com/excalibase/auth/internal/oauth"
+	"github.com/excalibase/auth/internal/store"
 	"testing"
 
 	"github.com/excalibase/auth/internal/auth"
@@ -59,5 +63,52 @@ func TestEmailCodesAreOffWithoutASigningService(t *testing.T) {
 	h := NewAuthHandler(nil, nil, 604800)
 	if h.otpIssueKey() != nil || h.otpCodeMatches("p", "a@b.test", "1", "x") {
 		t.Fatal("no signing service must mean no email codes")
+	}
+}
+
+// redeemStore hands redeemOTP the stored challenge and applies its check, as the database does.
+type redeemStore struct {
+	store.Store
+	stored store.EmailOTP
+}
+
+func (s redeemStore) RedeemEmailOTP(_ context.Context, _ store.OTPLookup, _ store.OTPAttempts, check func(store.EmailOTP) bool) (store.EmailOTP, error) {
+	if !check(s.stored) {
+		return store.EmailOTP{}, errors.New("refused")
+	}
+	return s.stored, nil
+}
+
+// The real redeem path, not the helper: a code mailed before a promote still redeems after it, and stops
+// redeeming once its key is retired.
+func TestRedeemOTPAcceptsACodeIssuedBeforeAPromoteUntilTheRetire(t *testing.T) {
+	oldKey, newKey := otpTestKey(t), otpTestKey(t)
+	svc, err := auth.NewJWTService(oldKey.PrivatePEM, "excalibase", 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(nil, svc, 604800)
+	const verifier = "verifier-verifier-verifier-verifier-1234567"
+	db := redeemStore{stored: store.EmailOTP{
+		Email:         "a@b.test",
+		CodeHMAC:      emailotp.CodeMAC(h.otpIssueKey(), "p", "a@b.test", "12345678"),
+		CodeChallenge: oauth.S256(verifier),
+	}}
+	req := verifyOTPRequest{Type: store.OTPEmailCode, Email: "a@b.test", Token: "12345678", CodeVerifier: verifier}
+
+	if _, err := h.redeemOTP(context.Background(), db, "p", req); err != nil {
+		t.Fatalf("before the promote: %v", err)
+	}
+	if err := svc.SetKeys(auth.KeySet{Current: newKey, Previous: &oldKey}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.redeemOTP(context.Background(), db, "p", req); err != nil {
+		t.Fatalf("a code mailed before the promote must still redeem: %v", err)
+	}
+	if err := svc.SetKeys(auth.KeySet{Current: newKey}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.redeemOTP(context.Background(), db, "p", req); err == nil {
+		t.Fatal("a code from a retired key must not redeem")
 	}
 }
