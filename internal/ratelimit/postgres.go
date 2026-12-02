@@ -43,7 +43,7 @@ WHERE key = $1 AND window_start = $2 AND expires_at > now()`
 
 	resetSQL = `DELETE FROM shared_rate_limits WHERE key = $1`
 
-	sweepSQL = `DELETE FROM shared_rate_limits WHERE key IN (
+	sweepSQL = `DELETE FROM shared_rate_limits WHERE expires_at <= now() AND key IN (
   SELECT key FROM shared_rate_limits WHERE expires_at <= now() ORDER BY expires_at LIMIT $1)`
 
 	checkSQL = `SELECT 1 FROM shared_rate_limits LIMIT 0`

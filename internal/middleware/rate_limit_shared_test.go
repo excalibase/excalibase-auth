@@ -224,3 +224,22 @@ func (c *cancelOnWrite) WriteHeader(code int) {
 	c.ResponseRecorder.WriteHeader(code)
 	c.cancel()
 }
+
+// A refund allowance the store cannot count keeps the charge, or a store
+// outage would give every busy refusal its hit back.
+func TestSharedRateLimits_UncountableRefundKeepsCharge(t *testing.T) {
+	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeLoginRefund))
+	r := chi.NewRouter()
+	r.Route("/auth/{orgSlug}/{projectId}", func(r chi.Router) {
+		r.With(limits.Login).Post("/login", busyHandler().ServeHTTP)
+	})
+	limited := 0
+	for i := 0; i < 6; i++ {
+		if post(r, testLoginPath, "9.9.9.9", loginBody).Code == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited == 0 {
+		t.Fatal("busy refusals were refunded although the refund allowance could not be counted")
+	}
+}
