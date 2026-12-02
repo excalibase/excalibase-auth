@@ -109,6 +109,8 @@ func TestMain(m *testing.M) {
 		"PROVISIONING_URL="+mockVault.URL,
 		"PROVISIONING_PAT=e2e-test-pat",
 		"ACCESS_TTL=3600",
+		// The e2e Postgres serves no TLS; auth requires it unless told otherwise (EXC-410).
+		"TENANT_DB_SSLMODE=disable",
 		"REFRESH_EXPIRATION=604800",
 		// Every E2E request comes from 127.0.0.1; keep the limiter wired but
 		// raise the budgets so the suite is not throttled by its own volume.
