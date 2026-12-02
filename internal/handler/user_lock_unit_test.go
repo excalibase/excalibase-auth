@@ -1,10 +1,14 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"strconv"
 	"testing"
 	"time"
@@ -50,5 +54,23 @@ func TestCurrentPasswordMatches_UnreadableLockAnswers503(t *testing.T) {
 	}
 	if seconds, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || seconds < 1 {
 		t.Fatalf("Retry-After %q, want a positive number of seconds", rec.Header().Get("Retry-After"))
+	}
+}
+
+// The refusal log names the route that was refused, not the login route.
+func TestCurrentPasswordMatches_UnreadableLockLogsItsOwnRoute(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	cfg := middleware.RateLimitConfig{Window: time.Minute, LoginPerIP: 3}
+	limits := middleware.NewRateLimitsFrom(cfg, func(string, int, time.Duration) ratelimit.Budget { return downBudget{} })
+	current := "current-password"
+	update := userUpdate{request: updateUserRequest{CurrentPassword: &current}}
+	account := store.Account{Email: "alice@example.com", PasswordHash: "$2a$hash"}
+
+	(&AuthHandler{limits: limits}).currentPasswordMatches(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/user", nil), update, account)
+
+	if !strings.Contains(logged.String(), "route=patch_user") {
+		t.Fatalf("log %q does not name route=patch_user", logged.String())
 	}
 }

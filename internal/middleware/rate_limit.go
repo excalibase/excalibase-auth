@@ -243,8 +243,8 @@ func (rl *RateLimits) PasswordLockedOut(ctx context.Context, address string) (bo
 
 // RefuseUncounted answers 503 with Retry-After for a limit the store could
 // not read, for routes that check limits outside the middleware.
-func RefuseUncounted(w http.ResponseWriter, err error) {
-	refuseUncounted(w, routeLogin, err)
+func RefuseUncounted(w http.ResponseWriter, route string, err error) {
+	refuseUncounted(w, route, err)
 }
 
 // RecordPasswordCheck charges a failed check to the address or clears its count.
