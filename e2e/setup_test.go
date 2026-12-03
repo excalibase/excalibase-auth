@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -23,7 +24,52 @@ var (
 	authServerURL string
 	mockVault     *httptest.Server
 	authProcess   *exec.Cmd
+	previousKey   *ecdsa.PrivateKey
+	currentKey    *ecdsa.PrivateKey
 )
+
+type ringEntry struct {
+	Private string `json:"private"`
+	Public  string `json:"public"`
+}
+
+func ringEntryFor(key *ecdsa.PrivateKey) *ringEntry {
+	if key == nil {
+		return nil
+	}
+	privDER, _ := x509.MarshalECPrivateKey(key)
+	pubDER, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	return &ringEntry{
+		Private: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privDER})),
+		Public:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})),
+	}
+}
+
+// ringState is the key ring the mock vault serves; a test changes it to drive a rotation.
+type ringState struct {
+	mu                        sync.Mutex
+	current, staged, previous *ecdsa.PrivateKey
+}
+
+var servedRing ringState
+
+func (r *ringState) set(current, staged, previous *ecdsa.PrivateKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.current, r.staged, r.previous = current, staged, previous
+}
+
+func (r *ringState) json() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	encoded, err := json.Marshal(map[string]*ringEntry{
+		"current": ringEntryFor(r.current), "staged": ringEntryFor(r.staged), "previous": ringEntryFor(r.previous),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
 
 // TestMain starts real PG (docker-compose), mock vault, and real auth binary
 func TestMain(m *testing.M) {
@@ -31,16 +77,24 @@ func TestMain(m *testing.M) {
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	privBytes, _ := x509.MarshalECPrivateKey(priv)
 	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privBytes}))
+	// The vault serves a real ring: the key that signs and a previous key that only verifies (EXC-17).
+	previousKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	currentKey = priv
+	servedRing.set(priv, nil, previousKey)
 
 	// 2. Start mock vault (returns PG creds + signing key)
 	mockVault = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/vault/secrets/pki/signing/ring":
+			json.NewEncoder(w).Encode(map[string]string{"ring": servedRing.json()})
 		case r.URL.Path == "/vault/secrets/pki/signing/private":
 			json.NewEncoder(w).Encode(map[string]string{
 				"key":       privPEM,
 				"algorithm": "EC-P256",
 			})
+		case r.URL.Path == "/projects/my-app/info":
+			json.NewEncoder(w).Encode(map[string]interface{}{"projectId": "my-app"})
 		case r.URL.Path == "/projects/"+corsProject+"/info":
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"projectId":          corsProject,
@@ -80,6 +134,10 @@ func TestMain(m *testing.M) {
 		"PROVISIONING_URL="+mockVault.URL,
 		"PROVISIONING_PAT=e2e-test-pat",
 		"ACCESS_TTL=3600",
+		// The e2e Postgres serves no TLS; auth requires it unless told otherwise (EXC-410).
+		"TENANT_DB_SSLMODE=disable",
+		// Pick up a rotation within a second instead of a minute.
+		"SIGNING_KEY_RELOAD_SECONDS=1",
 		"REFRESH_EXPIRATION=604800",
 		// Every E2E request comes from 127.0.0.1; keep the limiter wired but
 		// raise the budgets so the suite is not throttled by its own volume.

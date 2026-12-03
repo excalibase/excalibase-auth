@@ -88,6 +88,21 @@ func Start(url string, evictors []Evictor) (*Subscriber, error) {
 	return &Subscriber{conn: conn}, nil
 }
 
+// signingKeysSubject is where the control plane says the token-signing keys changed (EXC-17).
+const signingKeysSubject = "signing-keys.changed"
+
+// OnSigningKeysChanged runs trigger on every rotation signal. The trigger must not block: it only wakes the
+// key reloader. A nil Subscriber (no bus configured) does nothing, and the reload timer alone keeps the keys.
+func (s *Subscriber) OnSigningKeysChanged(trigger func()) error {
+	if s == nil {
+		return nil
+	}
+	if _, err := s.conn.Subscribe(signingKeysSubject, func(*nats.Msg) { trigger() }); err != nil {
+		return fmt.Errorf("nats subscribe %s: %w", signingKeysSubject, err)
+	}
+	return nil
+}
+
 // Close ends the subscription. A nil Subscriber closes safely.
 func (s *Subscriber) Close() {
 	if s != nil {

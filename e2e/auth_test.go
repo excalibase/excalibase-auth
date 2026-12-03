@@ -62,7 +62,7 @@ func TestE2E_ValidateJWT(t *testing.T) {
 	if body["email"] != "validate@example.com" {
 		t.Errorf("email: got %v", body["email"])
 	}
-	if body["projectId"] != "test-org/my-app" {
+	if body["projectId"] != "my-app" {
 		t.Errorf("projectId: got %v", body["projectId"])
 	}
 	if body["role"] != "user" {

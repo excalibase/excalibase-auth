@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -39,16 +38,27 @@ func main() {
 		log.Fatalf("provisioning token: %v (set PROVISIONING_PAT or PROVISIONING_PAT_FILE)", err)
 	}
 
-	// Fetch signing key from vault
-	privateKeyPEM, err := waitForSigningKey(cfg.ProvisioningURL, tokens, time.Sleep, log.Printf)
+	// Fetch the signing keys from the vault, then keep them current: a rotation never restarts auth.
+	keyLoader := newKeyLoader(cfg.ProvisioningURL, tokens)
+	keySet, err := waitForKeySet(keyLoader, time.Sleep, log.Printf)
 	if err != nil {
 		log.Fatalf("Failed to fetch signing key from vault: %v", err)
 	}
 
-	jwtService, err := newSigner(privateKeyPEM, cfg)
+	jwtService, err := newSigner(keySet, cfg)
 	if err != nil {
 		log.Fatalf("Failed to init JWT service: %v", err)
 	}
+	// Keys not confirmed within the bound are refused, so a pod cut off from the control plane cannot keep
+	// honouring a key an emergency rotation retired.
+	jwtService.SetMaxKeyAge(keyMaxAge)
+	keySignal := make(chan struct{}, 1)
+	reloadEvery, err := keyReloadIntervalFrom(os.Getenv("SIGNING_KEY_RELOAD_SECONDS"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	go watchKeySet(reloadEvery, keyLoader.reload,
+		jwtService.SetKeys, log.Printf, keySignal, make(chan struct{}))
 
 	// Pool manager (multi-tenant connection cache)
 	poolMgr := pool.NewManager(cfg.ProvisioningURL, tokens, projectCacheTTL)
@@ -59,8 +69,18 @@ func main() {
 	// A suspended project's cached info and pool are dropped when the control
 	// plane announces it, not when their TTL runs out (EXC-845).
 	projectOrigins := cors.NewProvisioningProvider(cfg.ProvisioningURL, tokens, cfg.ProjectCORSTTL)
-	if _, err := startPolicyChanges(cfg.NatsURL, poolMgr, projectOrigins); err != nil {
+	changes, err := startPolicyChanges(cfg.NatsURL, poolMgr, projectOrigins)
+	if err != nil {
 		log.Fatalf("policy-change subscriber: %v", err)
+	}
+	// A rotation reloads the keys at once; the timer is the fallback for a signal that never arrived.
+	if err := changes.OnSigningKeysChanged(func() {
+		select {
+		case keySignal <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		log.Fatalf("signing-key signal: %v", err)
 	}
 
 	// Handler
@@ -113,10 +133,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 
-	r.Get("/.well-known/jwks.json", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(jwtService.PublicKeyJWKS())
-	})
+	r.Get("/.well-known/jwks.json", authHandler.JWKS)
 
 	r.Route("/auth", authHandler.Routes)
 
@@ -136,9 +153,12 @@ func hookClient(cfg config.Hooks) *hooks.Client {
 	return hooks.NewClient(hooks.Options{Deny: cfg.DenyCIDRs, RootCAs: roots})
 }
 
-func newSigner(privateKeyPEM string, cfg config.Config) (*auth.JWTService, error) {
-	signer, err := auth.NewJWTService(privateKeyPEM, "excalibase", cfg.AccessTTL)
+func newSigner(keys auth.KeySet, cfg config.Config) (*auth.JWTService, error) {
+	signer, err := auth.NewJWTService(keys.Current.PrivatePEM, "excalibase", cfg.AccessTTL)
 	if err != nil {
+		return nil, err
+	}
+	if err := signer.SetKeys(keys); err != nil {
 		return nil, err
 	}
 	signer.SetAudiencePrefix(cfg.AudiencePrefix)

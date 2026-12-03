@@ -39,6 +39,37 @@ jobs:
     - name: Run integration tests
       run: go test ./... -count=1 -timeout=600s
 
+  # The suite under e2e/ starts the real binary against a mock vault and a real Postgres. It had no CI job,
+  # and went red on main (EXC-410 made TLS the tenant default) without anyone seeing it.
+  e2e:
+    name: End-to-end
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_USER: auth_admin
+          POSTGRES_PASSWORD: testpass123
+          POSTGRES_DB: auth_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U auth_admin -d auth_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version: '1.26.10'
+        cache: true
+
+    - name: Run the e2e suite
+      run: go test ./e2e/ -tags=e2e -v -count=1 -timeout=300s
+
   build:
     name: Build
     needs: test

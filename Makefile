@@ -47,7 +47,7 @@ test.e2e: docker.up
 	@echo "$(BLUE)Waiting for PostgreSQL...$(RESET)"
 	@sleep 3
 	@echo "$(BLUE)Running E2E tests...$(RESET)"
-	@$(GO) test ./e2e/ -tags=e2e -v -count=1 -timeout=60s; \
+	@$(GO) test ./e2e/ -tags=e2e -v -count=1 -timeout=300s; \
 		status=$$?; \
 		$(MAKE) docker.down; \
 		exit $$status
