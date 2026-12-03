@@ -162,19 +162,25 @@ func reloadKeys(fetch func() (auth.KeySet, error), apply func(auth.KeySet) error
 // signalSettle is how long a burst of rotation signals is gathered into one reload.
 const signalSettle = 200 * time.Millisecond
 
+// signalMinGap is the least time between two reads caused by signals, so a flood of signals cannot
+// become a flood of audited reads of the private ring. A variable so tests can shorten it.
+var signalMinGap = 5 * time.Second
+
 // watchKeySet reloads the keys every interval (with up to a fifth of jitter, so replicas do not
 // ask in step) and at once when the control plane signals a rotation, until stop is closed.
 func watchKeySet(interval time.Duration, fetch func() (auth.KeySet, error), apply func(auth.KeySet) error,
 	logf func(string, ...interface{}), signal, stop <-chan struct{}) {
+	var lastSignalRead time.Time
 	for {
 		wait := interval + time.Duration(rand.Int64N(int64(interval/5)+1))
 		select {
 		case <-stop:
 			return
 		case <-signal:
-			// Let the rest of a burst arrive and drop it, so five signals are one read.
+			// Let the rest of a burst arrive and drop it, so five signals are one read, and keep the
+			// minimum gap since the last signal-driven read.
 			select {
-			case <-time.After(signalSettle):
+			case <-time.After(max(signalSettle, signalMinGap-time.Since(lastSignalRead))):
 			case <-stop:
 				return
 			}
@@ -185,6 +191,7 @@ func watchKeySet(interval time.Duration, fetch func() (auth.KeySet, error), appl
 					drained = true
 				}
 			}
+			lastSignalRead = time.Now()
 			reloadKeys(fetch, apply, logf)
 		case <-time.After(wait):
 			reloadKeys(fetch, apply, logf)

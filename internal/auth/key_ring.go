@@ -108,7 +108,12 @@ func buildKeyRing(set KeySet) (*keyRing, error) {
 		return nil, fmt.Errorf("current key: %w", err)
 	}
 	ring := &keyRing{signer: current, all: []ringKey{current}}
-	for name, material := range map[string]*KeyMaterial{"staged": set.Staged, "previous": set.Previous} {
+	// A slice, not a map, so the key order (and so the JWKS and the error text) is the same on every run.
+	for _, extra := range []struct {
+		name     string
+		material *KeyMaterial
+	}{{"staged", set.Staged}, {"previous", set.Previous}} {
+		name, material := extra.name, extra.material
 		if material == nil {
 			continue
 		}
@@ -131,8 +136,13 @@ func (s *JWTService) SetKeys(set KeySet) error {
 		return err
 	}
 	s.ring.Store(ring)
-	s.loadedAt.Store(s.clock().UnixNano())
+	s.markLoaded()
 	return nil
+}
+
+func (s *JWTService) markLoaded() {
+	loaded := s.clock()
+	s.loadedAt.Store(&loaded)
 }
 
 // ErrKeysStale: the held keys were not confirmed against the control plane within the bound, so they may
@@ -144,7 +154,11 @@ func (s *JWTService) SetMaxKeyAge(age time.Duration) { s.maxKeyAge = age }
 
 // KeysFresh reports whether the held keys are inside the bound.
 func (s *JWTService) KeysFresh() bool {
-	return s.maxKeyAge <= 0 || s.clock().Sub(time.Unix(0, s.loadedAt.Load())) < s.maxKeyAge
+	if s.maxKeyAge <= 0 {
+		return true
+	}
+	loaded := s.loadedAt.Load()
+	return loaded != nil && s.clock().Sub(*loaded) < s.maxKeyAge
 }
 
 func (s *JWTService) clock() time.Time {
@@ -168,7 +182,11 @@ func (r *keyRing) keyfunc(token *jwt.Token) (any, error) {
 	if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
 		return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 	}
-	kid, _ := token.Header["kid"].(string)
+	rawKid, hasKid := token.Header["kid"]
+	kid, isString := rawKid.(string)
+	if hasKid && !isString {
+		return nil, errors.New("the kid header is not a string")
+	}
 	if kid == "" {
 		set := jwt.VerificationKeySet{Keys: make([]jwt.VerificationKey, 0, len(r.all))}
 		for _, key := range r.all {

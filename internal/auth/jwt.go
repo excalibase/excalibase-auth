@@ -113,8 +113,9 @@ type Claims struct {
 
 type JWTService struct {
 	ring atomic.Pointer[keyRing]
-	// loadedAt is when the held keys were last confirmed against the control plane (unix nanoseconds).
-	loadedAt atomic.Int64
+	// loadedAt is when the held keys were last confirmed against the control plane. It keeps the monotonic
+	// reading, so a step of the wall clock cannot stretch the bound.
+	loadedAt atomic.Pointer[time.Time]
 	// maxKeyAge is how long held keys are trusted without a reload; zero means no bound.
 	maxKeyAge  time.Duration
 	now        func() time.Time
@@ -130,7 +131,7 @@ func NewJWTService(privateKeyPEM string, issuer string, expSeconds int) (*JWTSer
 	}
 	svc := &JWTService{issuer: issuer, audPrefix: DefaultAudiencePrefix, expSeconds: expSeconds, now: time.Now}
 	svc.ring.Store(ring)
-	svc.loadedAt.Store(svc.clock().UnixNano())
+	svc.markLoaded()
 	return svc, nil
 }
 

@@ -259,3 +259,31 @@ func TestAServiceWithNoBoundNeverGoesStale(t *testing.T) {
 		t.Fatal("no bound set: keys stay fresh")
 	}
 }
+
+func TestATokenWithANonStringKidIsRefused(t *testing.T) {
+	current := newTestKey(t)
+	svc := ringService(t, KeySet{Current: current.material()})
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, svc.claimsMap(signClaims()))
+	token.Header["kid"] = 123
+	raw, _ := token.SignedString(current.priv)
+	if _, err := svc.Verify(raw); err == nil {
+		t.Fatal("a kid that is not a string must be refused, not read as no kid")
+	}
+}
+
+func TestPublishedKeysComeInTheSameOrderEveryTime(t *testing.T) {
+	current, staged, previous := newTestKey(t), newTestKey(t), newTestKey(t)
+	set := KeySet{Current: current.material(), Staged: ptr(staged.material()), Previous: ptr(previous.material())}
+	want := []string{current.kid, staged.kid, previous.kid}
+	for range 50 {
+		ring, err := buildKeyRing(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, key := range ring.all {
+			if key.kid != want[i] {
+				t.Fatalf("key %d = %s, want %s", i, key.kid, want[i])
+			}
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -236,5 +237,50 @@ func TestKeyReloadInterval_DefaultsToAMinuteAndRefusesNonsense(t *testing.T) {
 		if _, err := keyReloadIntervalFrom(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}
+	}
+}
+
+// Two bursts of signals closer together than the minimum gap are two reads, but not closer than the gap.
+func TestWatchKeySet_SignalDrivenReadsKeepAMinimumGap(t *testing.T) {
+	gap := 600 * time.Millisecond
+	saved := signalMinGap
+	signalMinGap = gap
+	t.Cleanup(func() { signalMinGap = saved })
+	var mu sync.Mutex
+	var reads []time.Time
+	fetch := func() (auth.KeySet, error) {
+		mu.Lock()
+		reads = append(reads, time.Now())
+		mu.Unlock()
+		return auth.KeySet{Current: auth.KeyMaterial{PrivatePEM: "A"}}, nil
+	}
+	signal, stop := make(chan struct{}, 8), make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		watchKeySet(time.Hour, fetch, func(auth.KeySet) error { return nil }, func(string, ...interface{}) {}, signal, stop)
+		close(done)
+	}()
+	signal <- struct{}{}
+	time.Sleep(2 * signalSettle)
+	signal <- struct{}{}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(reads)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stop)
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reads) != 2 {
+		t.Fatalf("reads = %d, want 2", len(reads))
+	}
+	if got := reads[1].Sub(reads[0]); got < gap-50*time.Millisecond {
+		t.Fatalf("second read came %v after the first, want at least %v", got, gap)
 	}
 }
