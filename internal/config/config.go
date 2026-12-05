@@ -146,14 +146,17 @@ func (c Config) CheckCanonicalDBIDs() error {
 }
 
 // defaultDBIDCacheTTL keeps a re-pointed db- id from being served for long.
-const defaultDBIDCacheTTL = 30 * time.Second
+const (
+	defaultDBIDCacheTTL = 30 * time.Second
+	maxDBIDCacheTTL     = 300 * time.Second
+)
 
 func dbIDCacheTTL() time.Duration {
 	seconds := envInt("DB_ID_CACHE_TTL_SECONDS", 0)
 	if seconds <= 0 {
 		return defaultDBIDCacheTTL
 	}
-	return time.Duration(seconds) * time.Second
+	return min(time.Duration(seconds)*time.Second, maxDBIDCacheTTL)
 }
 
 // guestInactiveDays is 1 to 3650 days; anything else keeps the 30-day default.

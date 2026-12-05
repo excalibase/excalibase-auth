@@ -47,3 +47,10 @@ func TestCanonicalDBIDsCacheTTLIsShortAndOverridable(t *testing.T) {
 		t.Errorf("invalid ttl = %v, want the 30 default", got)
 	}
 }
+
+func TestDBIDCacheTTLIsCapped(t *testing.T) {
+	t.Setenv("DB_ID_CACHE_TTL_SECONDS", "86400")
+	if got := Load().DBIDCacheTTL.Seconds(); got != 300 {
+		t.Errorf("ttl = %v, want the 300 cap", got)
+	}
+}

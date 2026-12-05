@@ -1,13 +1,17 @@
 package handler
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +29,8 @@ const (
 	testDBID  = "db-abc123"
 	testKey   = "proj-1"
 	vaultPath = "/vault/secrets/projects/"
+	// selfKeyedID is a database whose internal key is its public id.
+	selfKeyedID = "db-self99"
 )
 
 // canonicalFixture is auth behind a provisioning stub that knows db-abc123 as
@@ -57,6 +63,8 @@ func newCanonicalFixture(t *testing.T, resolve bool, limits *middleware.RateLimi
 		switch r.URL.Path {
 		case "/projects/" + testDBID + "/info":
 			_, _ = w.Write([]byte(`{"projectId":"` + testKey + `"}`))
+		case "/projects/" + selfKeyedID + "/info":
+			_, _ = w.Write([]byte(`{"projectId":"` + selfKeyedID + `"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -101,12 +109,67 @@ func TestADBIDPathAcceptsATokenCarryingTheInternalKey(t *testing.T) {
 	}
 }
 
-func TestATokenWhoseClaimIsADBIDIsNeverValid(t *testing.T) {
+func TestATokenClaimingADBIDThatIsNotTheKeyIsNeverValid(t *testing.T) {
 	f := newCanonicalFixture(t, true, nil)
 	for _, path := range []string{testDBID, testKey} {
 		if _, body := f.validate(t, path, testDBID); !strings.Contains(body, `"valid":false`) {
 			t.Errorf("%s: %s, want invalid", path, body)
 		}
+	}
+}
+
+func TestADatabaseKeyedByItsOwnPublicIDValidatesItsOwnClaim(t *testing.T) {
+	f := newCanonicalFixture(t, true, nil)
+	if _, body := f.validate(t, selfKeyedID, selfKeyedID); !strings.Contains(body, `"valid":true`) {
+		t.Errorf("self-keyed claim on its own path: %s, want valid", body)
+	}
+	if _, body := f.validate(t, selfKeyedID, testDBID); !strings.Contains(body, `"valid":false`) {
+		t.Errorf("another db- claim: %s, want invalid", body)
+	}
+}
+
+type originSpy struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (o *originSpy) Resolve(_ context.Context, id string) ([]string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.seen = append(o.seen, id)
+	return []string{"https://app.example.com"}, nil
+}
+
+// The resolver must run before CORS and the tenant context, or they see the db- id.
+func TestResolutionRunsBeforeCORSAndTenantContext(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	spy := &originSpy{}
+	provisioning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"projectId":"` + testKey + `"}`))
+	}))
+	defer provisioning.Close()
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalECPrivateKey(priv)
+	jwtSvc, _ := auth.NewJWTService(string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})), "excalibase", 3600)
+	tokens := token.Literal("pat")
+	h := NewAuthHandler(pool.NewManager(provisioning.URL, tokens, time.Hour), jwtSvc, 604800).
+		WithCORS(nil, spy).
+		WithProjectResolver(projectid.New(provisioning.URL, tokens, time.Minute))
+	r := chi.NewRouter()
+	r.Route("/auth", h.Routes)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/default/"+testDBID+"/validate", strings.NewReader(`{}`))
+	req.Header.Set("Origin", "https://app.example.com")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	if len(spy.seen) != 1 || spy.seen[0] != testKey {
+		t.Errorf("CORS was asked for %v, want [%s]", spy.seen, testKey)
+	}
+	if out := logs.String(); !strings.Contains(out, "tenant="+testKey+" ") || strings.Contains(out, "tenant="+testDBID) {
+		t.Errorf("tenant context did not hold the key: %s", out)
 	}
 }
 

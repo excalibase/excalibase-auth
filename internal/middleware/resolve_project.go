@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/excalibase/auth/internal/projectid"
@@ -31,12 +32,16 @@ func ResolveProject(res ProjectResolver, admit func(http.ResponseWriter, *http.R
 				next.ServeHTTP(w, r)
 				return
 			}
+			if !projectid.ValidDBID(id) {
+				refuseProject(w, id, projectid.ErrNotFound)
+				return
+			}
 			if admit != nil && !res.Cached(id) && !admit(w, r) {
 				return
 			}
 			key, err := res.Resolve(r.Context(), id)
 			if err != nil {
-				refuseProject(w, err)
+				refuseProject(w, id, err)
 				return
 			}
 			setRouteParam(r, projectIDParam, key)
@@ -54,11 +59,12 @@ func setRouteParam(r *http.Request, name, value string) {
 	}
 }
 
-func refuseProject(w http.ResponseWriter, err error) {
+func refuseProject(w http.ResponseWriter, id string, err error) {
 	if errors.Is(err, projectid.ErrNotFound) {
 		writeJSONError(w, http.StatusNotFound, "project_not_found")
 		return
 	}
+	log.Printf("project lookup %q: %v", id, err)
 	writeRetryLater(w, http.StatusServiceUnavailable, "project_lookup_unavailable", storeRetryAfterSeconds)
 }
 

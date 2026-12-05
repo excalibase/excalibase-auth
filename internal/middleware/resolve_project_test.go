@@ -1,9 +1,14 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +141,28 @@ func TestAdmitLookupSharesThePerIPTokenBudget(t *testing.T) {
 	tok.ServeHTTP(w, req)
 	if w.Code != http.StatusTooManyRequests {
 		t.Errorf("/token after spent lookups = %d, want 429", w.Code)
+	}
+}
+
+func TestAMalformedDBIDSpendsNoBudgetAndNoLookup(t *testing.T) {
+	res := &fakeResolver{}
+	hits := 0
+	admit := func(http.ResponseWriter, *http.Request) bool { hits++; return true }
+	w, _ := serveResolved(t, res, admit, "/auth/default/db-a%20b/ping")
+	if w.Code != http.StatusNotFound || hits != 0 || res.calls != 0 {
+		t.Errorf("code %d hits %d calls %d, want 404 0 0", w.Code, hits, res.calls)
+	}
+}
+
+func TestAnUnavailableLookupIsLoggedButNotShown(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	w, _ := serveResolved(t, &fakeResolver{err: fmt.Errorf("%w: dial tcp 10.1.2.3 refused", projectid.ErrUnavailable)}, nil, "/auth/default/db-abc/ping")
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "10.1.2.3") {
+		t.Errorf("code %d body %s", w.Code, w.Body)
+	}
+	if !strings.Contains(logs.String(), "db-abc") || !strings.Contains(logs.String(), "10.1.2.3") {
+		t.Errorf("log %q does not carry the id and cause", logs.String())
 	}
 }

@@ -154,11 +154,11 @@ func TestOutageIsUnavailableAndNeverCached(t *testing.T) {
 
 func TestAnAnswerThatIsNotAnInternalKeyIsRefused(t *testing.T) {
 	for name, body := range map[string]string{
-		"empty":     `{"projectId":""}`,
-		"missing":   `{}`,
-		"db id":     `{"projectId":"db-other"}`,
-		"bad shape": `{"projectId":"proj/../x"}`,
-		"not json":  `nope`,
+		"empty":       `{"projectId":""}`,
+		"missing":     `{}`,
+		"other db id": `{"projectId":"db-other"}`,
+		"bad shape":   `{"projectId":"proj/../x"}`,
+		"not json":    `nope`,
 	} {
 		s := &stub{status: http.StatusOK, body: body}
 		srv := s.serve(t)
@@ -201,6 +201,50 @@ func TestIsDBID(t *testing.T) {
 	for id, want := range map[string]bool{"db-a": true, "db-": true, "proj-1": false, "": false, "DB-a": false, "xdb-a": false} {
 		if IsDBID(id) != want {
 			t.Errorf("IsDBID(%q) = %v", id, !want)
+		}
+	}
+}
+
+func TestADatabaseKeyedByItsOwnPublicIDResolvesToItself(t *testing.T) {
+	s := okStub("db-abc")
+	srv := s.serve(t)
+	got, err := newResolver(srv.URL, &clock{now: time.Unix(0, 0)}).Resolve(context.Background(), "db-abc")
+	if err != nil || got != "db-abc" {
+		t.Errorf("Resolve = %q, %v; want db-abc", got, err)
+	}
+}
+
+func TestUnknownIDsAreCachedBrieflyAndEvictedBeforeRealOnes(t *testing.T) {
+	s := &stub{status: http.StatusNotFound, body: `{}`}
+	srv := s.serve(t)
+	c := &clock{now: time.Unix(0, 0)}
+	r := newResolver(srv.URL, c)
+	_, _ = r.Resolve(context.Background(), "db-nope")
+	c.now = c.now.Add(3 * time.Second)
+	if r.Cached("db-nope") {
+		t.Error("an unknown answer outlived the short negative TTL")
+	}
+
+	good := okStub("proj-1")
+	gsrv := good.serve(t)
+	r = newResolver(gsrv.URL, c)
+	r.maxEntries = 2
+	r.cache["db-bad"] = entry{fetchedAt: c.now}
+	if _, err := r.Resolve(context.Background(), "db-real1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), "db-real2"); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Cached("db-real1") || !r.Cached("db-real2") || r.Cached("db-bad") {
+		t.Errorf("cache after full: %v, want both real ids kept and the unknown evicted", r.cache)
+	}
+}
+
+func TestValidShape(t *testing.T) {
+	for id, want := range map[string]bool{"db-a": true, "db-": false, "db-a/b": false, "proj-1": false, "db-" + strings.Repeat("a", 61): true, "db-" + strings.Repeat("a", 62): false} {
+		if ValidDBID(id) != want {
+			t.Errorf("ValidDBID(%q) = %v", id, !want)
 		}
 	}
 }

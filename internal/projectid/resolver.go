@@ -29,6 +29,9 @@ const (
 	dbPrefix       = "db-"
 	requestTimeout = 5 * time.Second
 	maxInfoBytes   = 1 << 20
+	// unknownTTL is how long "no such id" is remembered: short, like the
+	// platform's, so a new database is not refused for long.
+	unknownTTL = 2 * time.Second
 	// defaultMaxEntries bounds the cache; request-derived ids must not grow it without limit.
 	defaultMaxEntries = 4096
 )
@@ -37,6 +40,9 @@ var (
 	dbIDShape = regexp.MustCompile(`^db-[A-Za-z0-9_-]{1,61}$`)
 	keyShape  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
+
+// ValidDBID reports whether id is a db- id of an acceptable shape.
+func ValidDBID(id string) bool { return dbIDShape.MatchString(id) }
 
 // IsDBID reports whether id is in the public database id namespace.
 func IsDBID(id string) bool { return strings.HasPrefix(id, dbPrefix) }
@@ -85,7 +91,14 @@ func (r *Resolver) lookup(id string) (entry, bool) {
 	r.mu.RLock()
 	e, ok := r.cache[id]
 	r.mu.RUnlock()
-	return e, ok && r.now().Sub(e.fetchedAt) < r.ttl
+	return e, ok && r.now().Sub(e.fetchedAt) < r.entryTTL(e)
+}
+
+func (r *Resolver) entryTTL(e entry) time.Duration {
+	if e.key == "" {
+		return min(unknownTTL, r.ttl)
+	}
+	return r.ttl
 }
 
 // Resolve returns the internal key for a db- id and any other id unchanged.
@@ -95,7 +108,7 @@ func (r *Resolver) Resolve(ctx context.Context, id string) (string, error) {
 	if !IsDBID(id) {
 		return id, nil
 	}
-	if !dbIDShape.MatchString(id) {
+	if !ValidDBID(id) {
 		return "", ErrNotFound
 	}
 	if e, ok := r.lookup(id); ok {
@@ -121,16 +134,27 @@ func (r *Resolver) store(id string, e entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, held := r.cache[id]; !held && len(r.cache) >= r.maxEntries {
-		for k, old := range r.cache {
-			if e.fetchedAt.Sub(old.fetchedAt) >= r.ttl {
-				delete(r.cache, k)
-			}
-		}
+		r.makeRoom(e.fetchedAt)
 		if len(r.cache) >= r.maxEntries {
 			return
 		}
 	}
 	r.cache[id] = e
+}
+
+// makeRoom drops expired entries, then unknown ones: a flood of made-up ids
+// must not crowd out real databases.
+func (r *Resolver) makeRoom(now time.Time) {
+	for k, old := range r.cache {
+		if now.Sub(old.fetchedAt) >= r.entryTTL(old) {
+			delete(r.cache, k)
+		}
+	}
+	for k, old := range r.cache {
+		if old.key == "" && len(r.cache) >= r.maxEntries {
+			delete(r.cache, k)
+		}
+	}
 }
 
 func (r *Resolver) fetch(ctx context.Context, id string) (string, error) {
@@ -152,7 +176,7 @@ func (r *Resolver) fetch(ctx context.Context, id string) (string, error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return decodeKey(resp.Body)
+		return decodeKey(resp.Body, id)
 	case http.StatusNotFound:
 		return "", ErrNotFound
 	}
@@ -160,15 +184,16 @@ func (r *Resolver) fetch(ctx context.Context, id string) (string, error) {
 }
 
 // decodeKey reads projectId from the info body and refuses anything that is
-// not an internal key: empty, malformed, or another db- id.
-func decodeKey(body io.Reader) (string, error) {
+// not an internal key: empty, malformed, or a different db- id. A database
+// keyed by its own public id answers with that id, which is accepted.
+func decodeKey(body io.Reader, id string) (string, error) {
 	var info struct {
 		ProjectID string `json:"projectId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(body, maxInfoBytes)).Decode(&info); err != nil {
 		return "", fmt.Errorf("%w: decode project info: %v", ErrUnavailable, err)
 	}
-	if !keyShape.MatchString(info.ProjectID) || IsDBID(info.ProjectID) {
+	if !keyShape.MatchString(info.ProjectID) || (IsDBID(info.ProjectID) && info.ProjectID != id) {
 		return "", fmt.Errorf("%w: project info carries no internal key", ErrUnavailable)
 	}
 	return info.ProjectID, nil
