@@ -44,7 +44,7 @@ func TenantContext(next http.Handler) http.Handler {
 			ctx = context.WithValue(ctx, orgSlugKey, orgSlug)
 			r = r.WithContext(ctx)
 
-			log.Printf("tenant=%s org=%s path=%s method=%s", projectID, orgSlug, r.URL.Path, r.Method)
+			log.Printf("tenant=%q org=%q path=%q method=%s", projectID, orgSlug, r.URL.Path, r.Method)
 		}
 
 		next.ServeHTTP(w, r)

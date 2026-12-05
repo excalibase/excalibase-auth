@@ -227,17 +227,27 @@ func TestUnknownIDsAreCachedBrieflyAndEvictedBeforeRealOnes(t *testing.T) {
 
 	good := okStub("proj-1")
 	gsrv := good.serve(t)
-	r = newResolver(gsrv.URL, c)
-	r.maxEntries = 2
-	r.cache["db-bad"] = entry{fetchedAt: c.now}
-	if _, err := r.Resolve(context.Background(), "db-real1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Resolve(context.Background(), "db-real2"); err != nil {
-		t.Fatal(err)
-	}
-	if !r.Cached("db-real1") || !r.Cached("db-real2") || r.Cached("db-bad") {
-		t.Errorf("cache after full: %v, want both real ids kept and the unknown evicted", r.cache)
+	// Map order is random, so repeat: an evict-anything bug must show up.
+	for range 20 {
+		r = newResolver(gsrv.URL, c)
+		r.maxEntries = 3
+		for _, id := range []string{"db-real1", "db-real2"} {
+			if _, err := r.Resolve(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.cache["db-bad"] = entry{fetchedAt: c.now}
+		if _, err := r.Resolve(context.Background(), "db-real3"); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"db-real1", "db-real2", "db-real3"} {
+			if !r.Cached(id) {
+				t.Fatalf("%s evicted; cache %v", id, r.cache)
+			}
+		}
+		if r.Cached("db-bad") {
+			t.Fatalf("unknown entry kept; cache %v", r.cache)
+		}
 	}
 }
 

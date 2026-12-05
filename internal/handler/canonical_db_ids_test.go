@@ -168,7 +168,7 @@ func TestResolutionRunsBeforeCORSAndTenantContext(t *testing.T) {
 	if len(spy.seen) != 1 || spy.seen[0] != testKey {
 		t.Errorf("CORS was asked for %v, want [%s]", spy.seen, testKey)
 	}
-	if out := logs.String(); !strings.Contains(out, "tenant="+testKey+" ") || strings.Contains(out, "tenant="+testDBID) {
+	if out := logs.String(); !strings.Contains(out, `tenant="`+testKey+`"`) || strings.Contains(out, testDBID+`" org`) {
 		t.Errorf("tenant context did not hold the key: %s", out)
 	}
 }
