@@ -418,3 +418,12 @@ func writeRetryLater(w http.ResponseWriter, status int, code string, seconds int
 		"retryAfter": seconds,
 	})
 }
+
+// AdmitLookup spends one hit of the per-IP /token budget for a request that
+// needs a project lookup against provisioning, so lookups share that
+// allowance instead of opening a second bucket. It has written the refusal
+// when it returns false.
+func (rl *RateLimits) AdmitLookup(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := admit(w, r, routeToken, rl.tokenIP, rl.clientIP(r))
+	return ok
+}

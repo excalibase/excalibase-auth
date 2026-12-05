@@ -1,8 +1,12 @@
 package middleware
 
 import (
+	"bytes"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -98,5 +102,20 @@ func TestTenantIDFromContext_EmptyContext(t *testing.T) {
 	}
 	if v, ok := OrgSlugFromContext(req.Context()); ok || v != "" {
 		t.Errorf("bare ctx org: got (%q, %v), want (\"\", false)", v, ok)
+	}
+}
+
+// An encoded newline in the path must not start a second log line.
+func TestTenantContext_LogsAHostilePathOnOneLine(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	h := mountTenantContext(t, func(w http.ResponseWriter, r *http.Request) {})
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/auth/org/proj-1/x%0aFAKE%20tenant=admin", nil))
+
+	out := strings.TrimSuffix(logs.String(), "\n")
+	if strings.Count(out, "\n") != 0 || !strings.Contains(out, "tenant=\"proj-1\"") {
+		t.Errorf("want one tenant log line, got %q", logs.String())
 	}
 }
