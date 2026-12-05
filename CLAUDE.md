@@ -72,6 +72,8 @@ The Makefile defaults to `go` from PATH. Override with `make GO=/path/to/go buil
 | `TRUSTED_PROXY_CIDRS` | — (XFF never trusted) | No |
 | `CORS_ORIGINS` | `https://app.excalibase.io` (platform/Studio; project routes add the project's allowlist) | No |
 | `PROJECT_CORS_TTL_SECONDS` | `30` | No |
+| `CANONICAL_DB_IDS` | `false` | No; when `true` PROVISIONING_URL must be set (EXC-947: `db-` ids in project paths resolve to the internal key, `internal/projectid`) |
+| `DB_ID_CACHE_TTL_SECONDS` | `30` | No |
 | `NATS_URL` | — | No. The bus the control plane announces project changes on; with it a suspended project is refused on the next request, without it only the one-minute cache TTL bounds that |
 | `REQUEST_METRICS_ENABLED` | `false` (only `true` turns it on) | No. Per-project request counts and latency on an internal listener for Studio's request charts (EXC-656) |
 | `REQUEST_METRICS_ADDRESS` | empty (every interface) | No. The one address the counters listener binds (a single host: its platform-only network, EXC-673) |

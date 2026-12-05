@@ -80,6 +80,10 @@ type AuthHandler struct {
 
 	requestMetrics *requestmetrics.Recorder // nil when the request charts are off
 
+	// projectIDs maps a public db- id in the path to the internal key
+	// (EXC-947); nil leaves every path id as it is.
+	projectIDs middleware.ProjectResolver
+
 	// Provider sign-in (EXC-662): on for a project only when /info lists it.
 	oauthProviders map[string]oauth.Provider
 	oauthHTTP      *http.Client
@@ -165,11 +169,26 @@ func (h *AuthHandler) WithRateLimits(limits *middleware.RateLimits) *AuthHandler
 	return h
 }
 
+// WithProjectResolver lets project routes take a public db- id, resolved to
+// the internal key before anything else sees the path.
+func (h *AuthHandler) WithProjectResolver(res middleware.ProjectResolver) *AuthHandler {
+	h.projectIDs = res
+	return h
+}
+
+// admitLookup charges a provisioning lookup to the per-IP token budget.
+func (h *AuthHandler) admitLookup(w http.ResponseWriter, r *http.Request) bool {
+	return h.limits == nil || h.limits.AdmitLookup(w, r)
+}
+
 func (h *AuthHandler) Routes(r chi.Router) {
 	// The token-signing public keys, under the prefix the edge routes, so a
 	// customer backend verifies end-user tokens offline (EXC-600).
 	r.Get("/.well-known/jwks.json", h.JWKS)
 	r.Route("/{orgSlug}/{projectId}", func(r chi.Router) {
+		if h.projectIDs != nil {
+			r.Use(middleware.ResolveProject(h.projectIDs, h.admitLookup))
+		}
 		if h.requestMetrics != nil {
 			r.Use(h.requestMetrics.Middleware)
 		}

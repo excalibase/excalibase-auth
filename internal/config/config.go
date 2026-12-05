@@ -43,6 +43,13 @@ type Config struct {
 	// GuestInactiveDays is how long a guest account may go unused before it is deleted.
 	GuestInactiveDays int
 	Hooks             Hooks
+	// CanonicalDBIDs lets project routes take a public db- id, resolved to the
+	// internal key through provisioning (EXC-947). Off by default.
+	CanonicalDBIDs bool
+	// DBIDCacheTTL is how long a db- id's answer is cached.
+	DBIDCacheTTL time.Duration
+	// provisioningURLSet records that PROVISIONING_URL was given, not defaulted.
+	provisioningURLSet bool
 }
 
 // RequestMetrics is the per-project request counting provisioning scrapes for
@@ -122,7 +129,31 @@ func Load() Config {
 		NatsURL:                 strings.TrimSpace(os.Getenv("NATS_URL")),
 		GuestInactiveDays:       guestInactiveDays(),
 		Hooks:                   loadHooks(),
+		CanonicalDBIDs:          envBool("CANONICAL_DB_IDS", false),
+		DBIDCacheTTL:            dbIDCacheTTL(),
+		provisioningURLSet:      os.Getenv("PROVISIONING_URL") != "",
 	}
+}
+
+// CheckCanonicalDBIDs refuses a configuration that turns db- ids on without
+// naming provisioning: the default URL is a development address, and an id that
+// cannot be resolved must not be guessed.
+func (c Config) CheckCanonicalDBIDs() error {
+	if c.CanonicalDBIDs && !c.provisioningURLSet {
+		return fmt.Errorf("CANONICAL_DB_IDS needs PROVISIONING_URL to be set")
+	}
+	return nil
+}
+
+// defaultDBIDCacheTTL keeps a re-pointed db- id from being served for long.
+const defaultDBIDCacheTTL = 30 * time.Second
+
+func dbIDCacheTTL() time.Duration {
+	seconds := envInt("DB_ID_CACHE_TTL_SECONDS", 0)
+	if seconds <= 0 {
+		return defaultDBIDCacheTTL
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // guestInactiveDays is 1 to 3650 days; anything else keeps the 30-day default.

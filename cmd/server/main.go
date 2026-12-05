@@ -20,6 +20,7 @@ import (
 	custommw "github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/projectid"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -94,6 +95,7 @@ func main() {
 		WithCORS(cfg.CORSOrigins, projectOrigins).
 		WithGuestInactivity(cfg.GuestInactiveDays).
 		WithHooks(hookClient(cfg.Hooks))
+	enableCanonicalDBIDs(authHandler, cfg, tokens)
 	// Each project's idle guests go once a day, and only while its guest flag is on.
 	authHandler.StartGuestSweeper(context.Background(), time.Hour)
 	if cfg.RateLimit.Enabled {
@@ -184,4 +186,14 @@ func configureHashing(slots int, memoryMaxPath string, cpus int) (*auth.Hasher, 
 		debug.SetMemoryLimit(limit * 9 / 10)
 	}
 	return auth.NewHasher(slots, auth.DefaultHashWait), nil
+}
+
+// enableCanonicalDBIDs lets project routes take db- ids when the switch is on.
+func enableCanonicalDBIDs(h *handler.AuthHandler, cfg config.Config, tokens token.Source) {
+	if err := cfg.CheckCanonicalDBIDs(); err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if cfg.CanonicalDBIDs {
+		h.WithProjectResolver(projectid.New(cfg.ProvisioningURL, tokens, cfg.DBIDCacheTTL))
+	}
 }
