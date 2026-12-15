@@ -80,7 +80,9 @@ func mintScopedToken(t *testing.T, svc *auth.JWTService, role, scope string) str
 	return signed
 }
 
-var userRoutes = []struct{ method, path, body string }{
+type userRoute struct{ method, path, body string }
+
+var userRoutes = []userRoute{
 	{http.MethodGet, usersPath, ""},
 	{http.MethodPut, userRolePath, `{"role":"editor","allowedRoles":["editor","user"]}`},
 }
@@ -152,21 +154,27 @@ func TestUsers_RefusedCallers(t *testing.T) {
 	}
 	for name, bearer := range refused {
 		for _, route := range userRoutes {
-			w := callUserRoute(r, route.method, route.path, bearer, route.body)
-			if strings.HasSuffix(name, "other project") {
-				if w.Code != 404 {
-					t.Errorf("%s: %s %s got %d, want 404", name, route.method, route.path, w.Code)
-				}
-				continue
-			}
-			if w.Code != 403 {
-				t.Errorf("%s: %s %s got %d, want 403", name, route.method, route.path, w.Code)
-				continue
-			}
-			if code := errorCode(t, w); code != "token_project_mismatch" && code != "insufficient_scope" {
-				t.Errorf("%s: error %q is not a stable code", name, code)
-			}
+			checkRefusedUserRoute(t, r, name, bearer, route)
 		}
+	}
+}
+
+// checkRefusedUserRoute expects 404 for another project's token and a stable 403 code for every other refusal.
+func checkRefusedUserRoute(t *testing.T, r http.Handler, name, bearer string, route userRoute) {
+	t.Helper()
+	w := callUserRoute(r, route.method, route.path, bearer, route.body)
+	if strings.HasSuffix(name, "other project") {
+		if w.Code != 404 {
+			t.Errorf("%s: %s %s got %d, want 404", name, route.method, route.path, w.Code)
+		}
+		return
+	}
+	if w.Code != 403 {
+		t.Errorf("%s: %s %s got %d, want 403", name, route.method, route.path, w.Code)
+		return
+	}
+	if code := errorCode(t, w); code != "token_project_mismatch" && code != "insufficient_scope" {
+		t.Errorf("%s: error %q is not a stable code", name, code)
 	}
 }
 
