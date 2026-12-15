@@ -144,7 +144,7 @@ func (h *AuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) startAtProvider(w http.ResponseWriter, r *http.Request, db store.Store, provider oauth.Provider, settings pool.OAuthProvider, app store.FlowState) {
 	flow, err := oauth.NewFlow()
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	if err := db.SaveFlowState(r.Context(), store.FlowState{
@@ -152,7 +152,7 @@ func (h *AuthHandler) startAtProvider(w http.ResponseWriter, r *http.Request, db
 		ClientCodeChallenge: app.ClientCodeChallenge, RedirectTo: app.RedirectTo, LinkUserID: app.LinkUserID,
 		ExpiresAt: time.Now().Add(flowTTL),
 	}); err != nil {
-		httpError(w, "failed to start sign-in", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed to start sign-in")
 		return
 	}
 	bindToBrowser(w, settings.CallbackURL, flow.State)

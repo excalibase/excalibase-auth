@@ -217,13 +217,13 @@ func (h *AuthHandler) EnrollFactor(w http.ResponseWriter, r *http.Request) {
 	}
 	secret, err := mfa.NewSecret()
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	factorID := uuid.NewString()
 	sealed, err := keys.Seal(secret, claims.UserID, factorID)
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	if req.FriendlyName == "" {

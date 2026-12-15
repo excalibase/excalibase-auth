@@ -123,7 +123,7 @@ func (h *AuthHandler) SendOTP(w http.ResponseWriter, r *http.Request) {
 	createUser := req.CreateUser == nil || *req.CreateUser
 	otp, msg, err := h.newEmailOTP(projectID, req, redirectTo, createUser)
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	otp.Mailed = h.mayMail(r.Context(), db, req.Email, createUser && info.NewUsersAllowed())
@@ -155,7 +155,7 @@ func (h *AuthHandler) saveAndMail(w http.ResponseWriter, r *http.Request, db sto
 		return
 	case err != nil:
 		log.Printf("auth.otp.save_failed project=%s", safeLog(projectID))
-		httpError(w, "failed to send", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed to send")
 		return
 	}
 	if mailed {
@@ -343,7 +343,8 @@ func (h *AuthHandler) signInByEmail(ctx context.Context, db store.Store, project
 		return store.Account{}, 0, http.StatusServiceUnavailable, errProjectDBUnavailable
 	case err != nil:
 		log.Printf("auth.otp.account_failed project=%s", safeLog(projectID))
-		return store.Account{}, 0, http.StatusInternalServerError, errors.New(signInFailedMsg)
+		status, failure := storeFailure(err, http.StatusInternalServerError, errors.New(signInFailedMsg))
+		return store.Account{}, 0, status, failure
 	case !account.Enabled:
 		return store.Account{}, 0, http.StatusForbidden, errAccountDisabled
 	}

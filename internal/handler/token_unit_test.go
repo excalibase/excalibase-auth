@@ -52,8 +52,8 @@ func TestToken_PasswordGrant_DBUnavailable(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	// Pool unreachable → 503 from exchangePassword
-	if w.Code != 503 && w.Code != 401 {
-		t.Errorf("expected 503 or 401, got %d", w.Code)
+	if w.Code != 503 {
+		t.Errorf("expected 503, got %d", w.Code)
 	}
 }
 
@@ -76,8 +76,8 @@ func TestToken_APIKeyGrant_DBUnavailable(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != 503 && w.Code != 401 {
-		t.Errorf("expected 503 or 401, got %d", w.Code)
+	if w.Code != 503 {
+		t.Errorf("expected 503, got %d", w.Code)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestToken_RefreshGrant_DBUnavailable(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != 503 && w.Code != 401 {
-		t.Errorf("expected 503 or 401, got %d", w.Code)
+	if w.Code != 503 {
+		t.Errorf("expected 503, got %d", w.Code)
 	}
 }

@@ -82,13 +82,13 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 
 	plaintext, hash, prefix, err := service.GenerateAPIKey(service.KeyType(req.KeyType))
 	if err != nil {
-		httpError(w, "failed to generate api key", 500)
+		writeStoreOutageOr(w, err, "failed to generate api key")
 		return
 	}
 
 	id, createdAt, err := db.CreateAPIKey(r.Context(), hash, prefix, req.KeyType, req.Name)
 	if err != nil {
-		httpError(w, "failed to persist api key", 500)
+		writeStoreOutageOr(w, err, "failed to persist api key")
 		return
 	}
 
@@ -129,7 +129,7 @@ func (h *AuthHandler) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 	listing, err := db.ListAPIKeys(r.Context())
 	if err != nil {
-		httpError(w, "failed to query api keys", 500)
+		writeStoreOutageOr(w, err, "failed to query api keys")
 		return
 	}
 
@@ -182,7 +182,7 @@ func (h *AuthHandler) RevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 
 	revoked, err := db.RevokeAPIKey(r.Context(), id)
 	if err != nil {
-		httpError(w, "failed to revoke api key", 500)
+		writeStoreOutageOr(w, err, "failed to revoke api key")
 		return
 	}
 	if !revoked {

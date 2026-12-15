@@ -210,7 +210,7 @@ func (h *AuthHandler) stepUpRecoveryCodes(r *http.Request, db store.Store, keys 
 func (h *AuthHandler) finishStepUp(w http.ResponseWriter, r *http.Request, db store.Store, keys mfa.Keys, session stepUpSession, method string) {
 	successor, successorHash, err := token.New()
 	if err != nil {
-		httpError(w, errRefreshTokenStore.Error(), http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, errRefreshTokenStore.Error())
 		return
 	}
 	account, elevated, err := db.ElevateRefreshToken(r.Context(), session.account.ID, session.presented, successorHash, method)
@@ -227,7 +227,7 @@ func (h *AuthHandler) finishStepUp(w http.ResponseWriter, r *http.Request, db st
 	}
 	resp, err := h.signSession(r, projectKey(r), claims, userInfoOf(account), successor, elevated)
 	if err != nil {
-		httpError(w, errTokenGeneration.Error(), http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, errTokenGeneration.Error())
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -241,7 +241,7 @@ func writeElevateFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrUnavailable):
 		httpError(w, errProjectDBUnavailable.Error(), http.StatusServiceUnavailable)
 	default:
-		httpError(w, errRefreshTokenStore.Error(), http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, errRefreshTokenStore.Error())
 	}
 }
 
@@ -305,7 +305,7 @@ func (h *AuthHandler) RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Req
 	}
 	codes := h.issueRecoveryCodes(r, db, keys, claims.UserID)
 	if codes == nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	h.recordAudit(r.Context(), db, projectKey(r), store.AuditEvent{UserID: claims.UserID, Event: "mfa_codes_renewed", Method: methodRecovery, IP: h.clientIP(r)})

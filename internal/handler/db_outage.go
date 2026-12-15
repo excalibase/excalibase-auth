@@ -1,0 +1,37 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/excalibase/auth/internal/store"
+)
+
+// outageRetryAfterSeconds is how long a client is told to wait while a
+// project database is unreachable.
+const outageRetryAfterSeconds = 5
+
+// storeFailure is the status and message for a store error that is not a
+// missing row: an unreachable database is 503, anything else the given failure.
+func storeFailure(err error, status int, message error) (int, error) {
+	if store.IsOutage(err) {
+		return http.StatusServiceUnavailable, errProjectDBUnavailable
+	}
+	return status, message
+}
+
+// writeStoreOutageOr answers an outage as 503 and any other store error as a 500 with msg.
+func writeStoreOutageOr(w http.ResponseWriter, err error, msg string) {
+	if store.IsOutage(err) {
+		httpError(w, errProjectDBUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	httpError(w, msg, http.StatusInternalServerError)
+}
+
+// setRetryAfter tells a client when to come back, unless the handler already did.
+func setRetryAfter(w http.ResponseWriter) {
+	if w.Header().Get("Retry-After") == "" {
+		w.Header().Set("Retry-After", strconv.Itoa(outageRetryAfterSeconds))
+	}
+}
