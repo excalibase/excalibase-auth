@@ -33,7 +33,7 @@ import (
 // surface identical messages.
 var (
 	errProjectDBUnavailable = errors.New("failed to connect to project database")
-	errProjectHasNoDatabase = errors.New("project has no database")
+	errProjectNotFound      = errors.New("project not found")
 	errInvalidCredentials   = errors.New("invalid email or password")
 	errAccountDisabled      = errors.New("account is disabled")
 	errInvalidRefreshToken  = errors.New("invalid refresh token")
@@ -1070,11 +1070,13 @@ func safeLog(s string) string {
 }
 
 // poolFailure is the status and message for a project database that could not
-// be reached. A project created without a database (EXC-426) is its state,
-// 409, and not the outage every other failure is.
+// be reached. A project that does not exist, cannot exist, or was created
+// without a database (EXC-426) gets one 404, so the answer does not say which
+// project ids exist; every other failure is the outage it looks like.
 func poolFailure(err error) (int, error) {
-	if errors.Is(err, pool.ErrNoDatabase) {
-		return http.StatusConflict, errProjectHasNoDatabase
+	if errors.Is(err, pool.ErrProjectNotFound) || errors.Is(err, pool.ErrNoDatabase) ||
+		errors.Is(err, pool.ErrInvalidProjectID) {
+		return http.StatusNotFound, errProjectNotFound
 	}
 	return http.StatusServiceUnavailable, errProjectDBUnavailable
 }

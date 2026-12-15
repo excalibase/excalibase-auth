@@ -311,8 +311,12 @@ func (m *Manager) openMySQL(ctx context.Context, projectID string, record creden
 
 // ErrNoDatabase is returned for a project created without a database
 // (EXC-426). It is not an outage: there is no database to connect to, and
-// the handlers answer 409 rather than 503.
+// the handlers answer it as they answer a project that does not exist.
 var ErrNoDatabase = errors.New("project has no database")
+
+// ErrProjectNotFound is returned when the vault does not know the project.
+// No connection is attempted for it, and it is never an outage.
+var ErrProjectNotFound = errors.New("project not found")
 
 // ErrInvalidProjectID refuses an id that could alter the vault path.
 var ErrInvalidProjectID = errors.New("invalid project id")
@@ -360,6 +364,9 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return credentialRecord{}, fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
+	}
 	if resp.StatusCode == http.StatusConflict {
 		// Provisioning's answer for a project created without a database.
 		return credentialRecord{}, fmt.Errorf("%w: %s", ErrNoDatabase, projectID)
