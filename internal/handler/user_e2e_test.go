@@ -393,7 +393,7 @@ func accountFailsClosed(t *testing.T, fx *otpFixture) {
 	}{
 		{http.MethodGet, userPath, accessTokenOf(session), nil},
 		{http.MethodPatch, userPath, accessTokenOf(session), map[string]any{"fullName": "Off"}},
-		{http.MethodPost, confirmEmailPath, "", map[string]string{"token_hash": "x"}},
+		{http.MethodPost, confirmEmailPath, accessTokenOf(session), map[string]string{"token_hash": "x"}},
 		{http.MethodPost, oauthProject + "/logout?scope=global", accessTokenOf(session), map[string]string{}},
 		{http.MethodGet, adminPath(userIDOf(session)), service, nil},
 		{http.MethodPatch, adminPath(userIDOf(session)), service, map[string]any{"appMetadata": map[string]any{}}},
