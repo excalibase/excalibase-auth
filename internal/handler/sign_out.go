@@ -45,7 +45,7 @@ func (h *AuthHandler) logoutLocal(w http.ResponseWriter, r *http.Request, refres
 		return
 	}
 	if err := db.RevokeRefreshToken(r.Context(), token.Hash(refreshToken)); err != nil {
-		httpError(w, "failed to log out", 500)
+		writeStoreOutageOr(w, err, "failed to log out")
 		return
 	}
 	writeJSON(w, map[string]string{"message": loggedOutMessage})
@@ -69,7 +69,7 @@ func (h *AuthHandler) logoutScoped(w http.ResponseWriter, r *http.Request, scope
 		err = db.RevokeOtherSessions(r.Context(), userID, state.FamilyID)
 	}
 	if err != nil {
-		httpError(w, "failed to log out", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed to log out")
 		return
 	}
 	writeJSON(w, map[string]string{"message": loggedOutMessage})

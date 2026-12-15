@@ -34,6 +34,8 @@ type integrationFixture struct {
 	// signingKey and jwtSvc let a test sign what the control plane signs.
 	signingKey *ecdsa.PrivateKey
 	jwtSvc     *auth.JWTService
+	// stopDB takes the project database down, as an outage does.
+	stopDB func()
 }
 
 func setupIntegration(t *testing.T) (*httptest.Server, func()) {
@@ -105,7 +107,12 @@ func setupIntegrationFixture(t *testing.T, opts ...handlerOption) (*integrationF
 		vaultServer.Close()
 		pgContainer.Terminate(ctx)
 	}
-	return &integrationFixture{srv: srv, connStr: connStr, signingKey: priv, jwtSvc: jwtSvc}, cleanup
+	return &integrationFixture{srv: srv, connStr: connStr, signingKey: priv, jwtSvc: jwtSvc,
+		stopDB: func() {
+			if err := pgContainer.Stop(ctx, nil); err != nil {
+				t.Fatalf("stop postgres: %v", err)
+			}
+		}}, cleanup
 }
 
 func postJSON(srv *httptest.Server, path string, body interface{}) *http.Response {

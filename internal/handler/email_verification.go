@@ -142,7 +142,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	address, err := markVerified(r.Context(), db, redeemed)
 	if err != nil {
-		httpError(w, "failed to verify email", 500)
+		writeStoreOutageOr(w, err, "failed to verify email")
 		return
 	}
 

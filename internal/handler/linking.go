@@ -217,14 +217,14 @@ func (h *AuthHandler) StartProviderLink(w http.ResponseWriter, r *http.Request) 
 	}
 	ticket, _, err := token.New()
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	if err := db.SaveFlowState(r.Context(), store.FlowState{
 		StateHash: linkTicketHash(ticket), Provider: provider.Name, ClientCodeChallenge: req.CodeChallenge,
 		RedirectTo: redirectTo, LinkUserID: claims.UserID, ExpiresAt: time.Now().Add(linkTicketTTL),
 	}); err != nil {
-		httpError(w, "failed to start linking", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed to start linking")
 		return
 	}
 	writeJSON(w, map[string]any{"linkTicket": ticket, "expiresIn": int(linkTicketTTL.Seconds())})
@@ -297,7 +297,7 @@ func (h *AuthHandler) StartAddressLink(w http.ResponseWriter, r *http.Request) {
 	projectID := projectKey(r)
 	otp, msg, err := h.newEmailOTP(projectID, req, redirectTo, false)
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
 	msg.Template = linkTemplates[msg.Template]
@@ -345,7 +345,7 @@ func linkFailure(err error) (int, error) {
 	case errors.Is(err, store.ErrUnavailable):
 		return http.StatusServiceUnavailable, errProjectDBUnavailable
 	default:
-		return http.StatusInternalServerError, errors.New("failed to link identity")
+		return storeFailure(err, http.StatusInternalServerError, errors.New("failed to link identity"))
 	}
 }
 
@@ -460,9 +460,7 @@ func writeStoreFailure(w http.ResponseWriter, err error, notFound string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		httpError(w, notFound, http.StatusNotFound)
-	case errors.Is(err, store.ErrUnavailable):
-		httpError(w, errProjectDBUnavailable.Error(), http.StatusServiceUnavailable)
 	default:
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 	}
 }

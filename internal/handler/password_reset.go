@@ -173,7 +173,7 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := applyNewPassword(r.Context(), db, userID, hash); err != nil {
-		httpError(w, "failed to reset password", 500)
+		writeStoreOutageOr(w, err, "failed to reset password")
 		return
 	}
 

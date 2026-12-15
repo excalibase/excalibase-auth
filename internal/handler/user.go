@@ -333,7 +333,8 @@ func (h *AuthHandler) changePassword(r *http.Request, db store.Store, account st
 		return nil, statusError{http.StatusInternalServerError, errors.New("internal error")}
 	}
 	if err := db.ChangePassword(r.Context(), account.ID, hash); err != nil {
-		return nil, statusError{http.StatusInternalServerError, errors.New("failed to change password")}
+		status, failure := storeFailure(err, http.StatusInternalServerError, errors.New("failed to change password"))
+		return nil, statusError{status, failure}
 	}
 	projectID := projectKey(r)
 	h.recordAudit(r.Context(), db, projectID, store.AuditEvent{UserID: account.ID, Event: "password_changed", IP: h.clientIP(r)})

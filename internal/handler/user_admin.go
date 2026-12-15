@@ -100,7 +100,7 @@ func (h *AuthHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	users, err := db.ListUsers(r.Context(), limit, offset)
 	if err != nil {
-		httpError(w, "failed_to_list_users", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed_to_list_users")
 		return
 	}
 	writeJSON(w, map[string]any{"users": users})
@@ -161,7 +161,7 @@ func (h *AuthHandler) SetUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, "failed_to_change_role", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "failed_to_change_role")
 		return
 	}
 	log.Printf("auth.users.role_changed project=%s user=%d role=%s actor=%s",

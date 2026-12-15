@@ -372,7 +372,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	user, role, created, err := insertUser(r.Context(), db, req, hash)
 	if err != nil {
-		httpError(w, "failed to create user", 500)
+		writeStoreOutageOr(w, err, "failed to create user")
 		return
 	}
 
@@ -535,6 +535,9 @@ type accountLookup interface {
 // password was right, so it never confirms an address to a guesser.
 func (h *AuthHandler) authenticate(ctx context.Context, accounts accountLookup, email, password string) (store.Account, int, error) {
 	user, err := accounts.AccountByEmail(ctx, email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Account{}, http.StatusServiceUnavailable, errProjectDBUnavailable
+	}
 	if err != nil {
 		user = store.Account{}
 	}
@@ -656,10 +659,9 @@ func (h *AuthHandler) exchangeRefreshToken(r *http.Request, projectID, refreshTo
 		return nil, 401, errInvalidRefreshToken
 	case errors.As(err, &refusal):
 		return nil, refusal.status, refusal.err
-	case errors.Is(err, store.ErrUnavailable):
-		return nil, 503, errProjectDBUnavailable
 	case err != nil:
-		return nil, 500, errRefreshTokenStore
+		code, failure := storeFailure(err, http.StatusInternalServerError, errRefreshTokenStore)
+		return nil, code, failure
 	}
 
 	resp, err := h.signSession(r, projectID, claims, userInfoOf(account), successor, session)
@@ -766,7 +768,7 @@ func sessionFailure(err error) (int, error) {
 	case errors.Is(err, errSignupDenied):
 		return http.StatusForbidden, errSignupDenied
 	}
-	return http.StatusInternalServerError, errTokenGeneration
+	return storeFailure(err, http.StatusInternalServerError, errTokenGeneration)
 }
 
 // writeSessionFailure answers a session that could not start.
@@ -805,7 +807,11 @@ func (h *AuthHandler) exchangeAPIKey(r *http.Request, projectID, apiKey string) 
 
 	key, err := db.APIKeyByHash(r.Context(), service.HashAPIKey(apiKey))
 	if err != nil {
-		return nil, 401, errInvalidAPIKey
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, 401, errInvalidAPIKey
+		}
+		code, failure := storeFailure(err, 401, errInvalidAPIKey)
+		return nil, code, failure
 	}
 	// A secret key owned by an end user predates operator-only key management
 	// and must never yield a service token.
@@ -1082,6 +1088,9 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
+	if code == http.StatusServiceUnavailable {
+		setRetryAfter(w)
+	}
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"error":  msg,

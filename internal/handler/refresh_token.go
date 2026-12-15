@@ -48,13 +48,13 @@ func rejectDeadRefreshToken(ctx context.Context, db store.Store, hash string) (i
 		return 401, errInvalidRefreshToken
 	}
 	if err != nil {
-		return 500, errRefreshTokenStore
+		return storeFailure(err, 500, errRefreshTokenStore)
 	}
 	if !state.Revoked {
 		return 401, errRefreshTokenExpired
 	}
 	if err := db.RevokeRefreshFamily(ctx, state.FamilyID); err != nil {
-		return 500, errRefreshTokenStore
+		return storeFailure(err, 500, errRefreshTokenStore)
 	}
 	log.Printf("auth.refresh.reuse family=%s revoked", state.FamilyID)
 	return 401, errRefreshTokenRevoked

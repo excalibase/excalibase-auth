@@ -51,7 +51,7 @@ func emailChangeTarget(w http.ResponseWriter, requested string, info pool.Projec
 func (h *AuthHandler) requestEmailChange(w http.ResponseWriter, r *http.Request, db store.Store, account store.Account, newEmail, redirectTo string) bool {
 	plaintext, digest, err := token.New()
 	if err != nil {
-		httpError(w, "internal error", http.StatusInternalServerError)
+		writeStoreOutageOr(w, err, "internal error")
 		return false
 	}
 	change := store.EmailChange{UserID: account.ID, NewEmail: newEmail, TokenHash: digest, ExpiresAt: time.Now().Add(emailChangeTTL)}
