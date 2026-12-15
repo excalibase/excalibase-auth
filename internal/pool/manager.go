@@ -311,8 +311,12 @@ func (m *Manager) openMySQL(ctx context.Context, projectID string, record creden
 
 // ErrNoDatabase is returned for a project created without a database
 // (EXC-426). It is not an outage: there is no database to connect to, and
-// the handlers answer 409 rather than 503.
+// the handlers answer it as they answer a project that does not exist.
 var ErrNoDatabase = errors.New("project has no database")
+
+// ErrProjectNotFound is returned when the vault does not know the project.
+// No connection is attempted for it, and it is never an outage.
+var ErrProjectNotFound = errors.New("project not found")
 
 // ErrInvalidProjectID refuses an id that could alter the vault path.
 var ErrInvalidProjectID = errors.New("invalid project id")
@@ -360,6 +364,9 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return credentialRecord{}, fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
+	}
 	if resp.StatusCode == http.StatusConflict {
 		// Provisioning's answer for a project created without a database.
 		return credentialRecord{}, fmt.Errorf("%w: %s", ErrNoDatabase, projectID)
@@ -382,6 +389,22 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 // optional and fall through to URL-derived values.
 func (m *Manager) GetProjectInfo(ctx context.Context, projectID string) (ProjectInfo, error) {
 	return m.projectInfo(ctx, projectID, m.ttl, true)
+}
+
+// OrgSlug is the org the project belongs to, from its info. A project provisioning does not know is not
+// found; an info that names no org cannot be told, and is an error, never a guess.
+func (m *Manager) OrgSlug(ctx context.Context, projectID string) (string, bool, error) {
+	info, err := m.GetProjectInfo(ctx, projectID)
+	if errors.Is(err, ErrProjectNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.OrgSlug == "" {
+		return "", false, fmt.Errorf("project info of %s names no org", projectID)
+	}
+	return info.OrgSlug, true, nil
 }
 
 // GetProjectInfoWithin serves a cached copy younger than maxAge and otherwise
@@ -437,6 +460,9 @@ func (m *Manager) getJSON(ctx context.Context, url, what string, out any) error 
 		return transient(fmt.Errorf("%s request: %w", what, err))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %s returned 404", ErrProjectNotFound, what)
+	}
 	if resp.StatusCode != 200 {
 		return transientWhen(resp.StatusCode, fmt.Errorf("%s returned %d", what, resp.StatusCode))
 	}

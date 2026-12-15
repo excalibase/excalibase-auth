@@ -337,7 +337,11 @@ func linkRoutesNeedAnEndUser(t *testing.T, fx *otpFixture) {
 		ProjectID: "other-project", Role: "user", AllowedRoles: []string{"user"}, Scope: "authenticated", AuthTime: time.Now().Unix()})
 	for name, bearer := range map[string]string{"no token": "", "an api key": anon, "another project": elsewhere, "garbage": "x.y.z"} {
 		resp, body := fx.call(http.MethodGet, identitiesPath, bearer, nil)
-		if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		refused := resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden
+		if name == "another project" {
+			refused = resp.StatusCode == http.StatusNotFound // told what a project that is not there is told
+		}
+		if !refused {
 			t.Fatalf("%s listed identities: %d %v", name, resp.StatusCode, body)
 		}
 	}

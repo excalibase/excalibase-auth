@@ -94,10 +94,11 @@ func TestMain(m *testing.M) {
 				"algorithm": "EC-P256",
 			})
 		case r.URL.Path == "/projects/my-app/info":
-			json.NewEncoder(w).Encode(map[string]interface{}{"projectId": "my-app"})
+			json.NewEncoder(w).Encode(map[string]interface{}{"projectId": "my-app", "orgSlug": "test-org"})
 		case r.URL.Path == "/projects/"+corsProject+"/info":
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"projectId":          corsProject,
+				"orgSlug":            "default",
 				"corsAllowedOrigins": []string{corsAppOrigin},
 			})
 		default:

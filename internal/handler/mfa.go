@@ -44,7 +44,7 @@ var defaultMFALimits = store.MFALimits{MaxFactors: 10, MaxFailures: 5, FailureWi
 // mfaRoutes mounts /factors (EXC-662); a project without MFA answers 404.
 func (h *AuthHandler) mfaRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.requireMFA, middleware.RequireJWT(h.jwtService), requireEndUser)
+		r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireMFA, requireEndUser)
 		r.Route("/factors", h.FactorRoutes)
 	})
 }

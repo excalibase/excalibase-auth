@@ -56,7 +56,7 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claims.ProjectID != projectID {
-		httpError(w, "token project mismatch", http.StatusForbidden)
+		writeProjectNotFound(w)
 		return
 	}
 	if !canManageAPIKeys(claims, projectID) {
@@ -113,7 +113,7 @@ func (h *AuthHandler) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claims.ProjectID != projectID {
-		httpError(w, "token project mismatch", http.StatusForbidden)
+		writeProjectNotFound(w)
 		return
 	}
 	if !canManageAPIKeys(claims, projectID) {
@@ -159,7 +159,7 @@ func (h *AuthHandler) RevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claims.ProjectID != projectID {
-		httpError(w, "token project mismatch", http.StatusForbidden)
+		writeProjectNotFound(w)
 		return
 	}
 	if !canManageAPIKeys(claims, projectID) {

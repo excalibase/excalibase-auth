@@ -80,7 +80,9 @@ func mintScopedToken(t *testing.T, svc *auth.JWTService, role, scope string) str
 	return signed
 }
 
-var userRoutes = []struct{ method, path, body string }{
+type userRoute struct{ method, path, body string }
+
+var userRoutes = []userRoute{
 	{http.MethodGet, usersPath, ""},
 	{http.MethodPut, userRolePath, `{"role":"editor","allowedRoles":["editor","user"]}`},
 }
@@ -152,19 +154,31 @@ func TestUsers_RefusedCallers(t *testing.T) {
 	}
 	for name, bearer := range refused {
 		for _, route := range userRoutes {
-			w := callUserRoute(r, route.method, route.path, bearer, route.body)
-			if w.Code != 403 {
-				t.Errorf("%s: %s %s got %d, want 403", name, route.method, route.path, w.Code)
-				continue
-			}
-			if code := errorCode(t, w); code != "token_project_mismatch" && code != "insufficient_scope" {
-				t.Errorf("%s: error %q is not a stable code", name, code)
-			}
+			checkRefusedUserRoute(t, r, name, bearer, route)
 		}
 	}
 }
 
-func TestUsers_OtherProjectAnswersProjectMismatch(t *testing.T) {
+// checkRefusedUserRoute expects 404 for another project's token and a stable 403 code for every other refusal.
+func checkRefusedUserRoute(t *testing.T, r http.Handler, name, bearer string, route userRoute) {
+	t.Helper()
+	w := callUserRoute(r, route.method, route.path, bearer, route.body)
+	if strings.HasSuffix(name, "other project") {
+		if w.Code != 404 {
+			t.Errorf("%s: %s %s got %d, want 404", name, route.method, route.path, w.Code)
+		}
+		return
+	}
+	if w.Code != 403 {
+		t.Errorf("%s: %s %s got %d, want 403", name, route.method, route.path, w.Code)
+		return
+	}
+	if code := errorCode(t, w); code != "token_project_mismatch" && code != "insufficient_scope" {
+		t.Errorf("%s: error %q is not a stable code", name, code)
+	}
+}
+
+func TestUsers_OtherProjectAnswersNotFound(t *testing.T) {
 	r, key, _ := setupPlatformKeyRouter(t)
 	w := callUserRoute(r, http.MethodGet, usersPath, "", "")
 	if w.Code != 401 {
@@ -175,7 +189,7 @@ func TestUsers_OtherProjectAnswersProjectMismatch(t *testing.T) {
 		t.Errorf("garbage token: got %d, want 401", w.Code)
 	}
 	w = callUserRoute(r, http.MethodGet, usersPath, signUserAdmin(t, key, validUserAdmin("other-project")), "")
-	if w.Code != 403 || errorCode(t, w) != "token_project_mismatch" {
+	if w.Code != 404 || !strings.Contains(w.Body.String(), "project not found") {
 		t.Errorf("other project: got %d %s", w.Code, w.Body)
 	}
 }

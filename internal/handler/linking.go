@@ -60,7 +60,7 @@ func requireEndUser(next http.Handler) http.Handler {
 		case claims == nil:
 			httpError(w, "missing_token", http.StatusUnauthorized)
 		case claims.ProjectID != projectKey(r):
-			httpError(w, "token_project_mismatch", http.StatusForbidden)
+			writeProjectNotFound(w)
 		case !claims.IsAccess() || claims.UserID == 0 || claims.Scope != "authenticated":
 			httpError(w, "insufficient_scope", http.StatusForbidden)
 		default:
