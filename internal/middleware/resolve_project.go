@@ -22,8 +22,10 @@ type ProjectResolver interface {
 // ResolveProject replaces a db- {projectId} with the internal key in the route
 // context, so the handlers, limiters, CORS and token claims downstream only
 // ever see the internal key. Internal keys pass through. An id that does not
-// resolve is refused: 404 when unknown, 503 when it cannot be told. admit, if
-// set, is asked before a lookup that would call provisioning (a cache miss).
+// resolve is refused: 503 when it cannot be told. One that is unknown (or malformed) goes on under a key no
+// project has, marked unresolved, so RequireProject answers it after the route's own credential check, the
+// way it answers every project that is not there. admit, if set, is asked before a lookup that would call
+// provisioning (a cache miss).
 func ResolveProject(res ProjectResolver, admit func(http.ResponseWriter, *http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,13 +35,17 @@ func ResolveProject(res ProjectResolver, admit func(http.ResponseWriter, *http.R
 				return
 			}
 			if !projectid.ValidDBID(id) {
-				refuseProject(w, id, projectid.ErrNotFound)
+				serveUnresolved(next, w, r)
 				return
 			}
 			if admit != nil && !res.Cached(id) && !admit(w, r) {
 				return
 			}
 			key, err := res.Resolve(r.Context(), id)
+			if errors.Is(err, projectid.ErrNotFound) {
+				serveUnresolved(next, w, r)
+				return
+			}
 			if err != nil {
 				refuseProject(w, id, err)
 				return
@@ -60,16 +66,6 @@ func setRouteParam(r *http.Request, name, value string) {
 }
 
 func refuseProject(w http.ResponseWriter, id string, err error) {
-	if errors.Is(err, projectid.ErrNotFound) {
-		writeJSONError(w, http.StatusNotFound, "project_not_found")
-		return
-	}
 	log.Printf("project lookup %q: %v", id, err)
 	writeRetryLater(w, http.StatusServiceUnavailable, "project_lookup_unavailable", storeRetryAfterSeconds)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, code string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{"error":"` + code + `"}`))
 }

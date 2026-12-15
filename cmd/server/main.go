@@ -94,7 +94,8 @@ func main() {
 		WithHasher(hasher).
 		WithCORS(cfg.CORSOrigins, projectOrigins).
 		WithGuestInactivity(cfg.GuestInactiveDays).
-		WithHooks(hookClient(cfg.Hooks))
+		WithHooks(hookClient(cfg.Hooks)).
+		WithProjectOrgs(poolMgr)
 	enableCanonicalDBIDs(authHandler, cfg, tokens)
 	// Each project's idle guests go once a day, and only while its guest flag is on.
 	authHandler.StartGuestSweeper(context.Background(), time.Hour)

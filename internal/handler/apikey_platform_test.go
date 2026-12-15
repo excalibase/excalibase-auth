@@ -101,9 +101,13 @@ func TestAPIKey_PlatformKeyAdminTokenIsRefusedWhenMisshapen(t *testing.T) {
 		"long-lived":            {projectID: "test-project", audience: auth.KeyAdminAudience("test-project"), tokenUse: auth.TokenUseKeyAdmin, lifetime: time.Hour},
 	}
 	for name, spec := range cases {
+		want := 403
+		if name == "another project" {
+			want = 404 // a token for another project is told what a missing project is told
+		}
 		for i, code := range callKeyRoutes(t, r, signKeyAdmin(t, key, spec)) {
-			if code != 403 {
-				t.Errorf("%s: %s %s got %d, want 403", name, keyRoutes[i].method, keyRoutes[i].path, code)
+			if code != want {
+				t.Errorf("%s: %s %s got %d, want %d", name, keyRoutes[i].method, keyRoutes[i].path, code, want)
 			}
 		}
 	}

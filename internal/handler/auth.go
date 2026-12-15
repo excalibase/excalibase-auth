@@ -83,6 +83,8 @@ type AuthHandler struct {
 	// projectIDs maps a public db- id in the path to the internal key
 	// (EXC-947); nil leaves every path id as it is.
 	projectIDs middleware.ProjectResolver
+	// projectOrgs, when set, refuses a URL whose org is not the project's.
+	projectOrgs middleware.ProjectOrgs
 
 	// Provider sign-in (EXC-662): on for a project only when /info lists it.
 	oauthProviders map[string]oauth.Provider
@@ -176,9 +178,26 @@ func (h *AuthHandler) WithProjectResolver(res middleware.ProjectResolver) *AuthH
 	return h
 }
 
+// WithProjectOrgs makes every project route check that the org in the URL is the project's own.
+func (h *AuthHandler) WithProjectOrgs(orgs middleware.ProjectOrgs) *AuthHandler {
+	h.projectOrgs = orgs
+	return h
+}
+
 // admitLookup charges a provisioning lookup to the per-IP token budget.
 func (h *AuthHandler) admitLookup(w http.ResponseWriter, r *http.Request) bool {
 	return h.limits == nil || h.limits.AdmitLookup(w, r)
+}
+
+// gate answers a project that is not there, or an org that is not its own. A route that needs a token puts it
+// after RequireJWT, so a caller without valid credentials gets the same 401 whatever the project.
+func (h *AuthHandler) gate() func(http.Handler) http.Handler {
+	return middleware.RequireProject(h.projectOrgs)
+}
+
+// writeProjectNotFound is the answer for a token that names another project: the one a missing project gets.
+func writeProjectNotFound(w http.ResponseWriter) {
+	middleware.WriteProjectNotFound(w)
 }
 
 func (h *AuthHandler) Routes(r chi.Router) {
@@ -195,41 +214,43 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		r.Use(middleware.ProjectCORS(h.corsPlatform, h.corsOrigins))
 		r.Use(middleware.TenantContext)
 		r.Get("/.well-known/jwks.json", h.JWKS)
-		r.With(h.limit(rateLimitRegister)).Post("/register", h.Register)
-		// Guest accounts (EXC-662); a project without them answers 404.
-		r.With(h.limit(rateLimitGuest)).Post("/guest", h.SignInAsGuest)
-		r.With(h.limit(rateLimitLogin)).Post("/login", h.Login)
 		r.Post("/validate", h.Validate)
-		// /refresh is the legacy alias of grant_type=refresh_token, so it
-		// draws from the same per-IP budget as /token.
-		r.With(h.limit(rateLimitToken)).Post("/refresh", h.Refresh)
-		r.Post("/logout", h.Logout)
-		// Email verification (EXC-11). GET serves the link in the email; POST
-		// serves front ends that post the token themselves.
-		r.Get("/verify-email", h.VerifyEmail)
-		r.Post("/verify-email", h.VerifyEmail)
-		r.Post("/resend-verification", h.ResendVerification)
-		// Password reset (EXC-12).
-		r.Post("/forgot-password", h.ForgotPassword)
-		r.Post("/reset-password", h.ResetPassword)
-		// OAuth2-shaped unified endpoint. Legacy routes above still work and
-		// share the same exchange helpers — no HTTP re-dispatch.
-		r.With(h.limit(rateLimitToken)).Post("/token", h.Token)
-		// Provider sign-in (EXC-662); a project without providers answers 404.
-		r.With(h.limit(rateLimitToken)).Get("/authorize", h.Authorize)
-		r.With(h.limit(rateLimitToken)).Get("/callback/{provider}", h.Callback)
-		// Emailed link or code (EXC-662); a project without it answers 404.
-		r.With(h.limit(rateLimitOTP)).Post("/otp", h.SendOTP)
-		r.With(h.limit(rateLimitToken)).Post("/verify", h.VerifyOTP)
+		r.Group(func(r chi.Router) {
+			r.With(h.limited(rateLimitRegister)).Post("/register", h.Register)
+			// Guest accounts (EXC-662); a project without them answers 404.
+			r.With(h.limited(rateLimitGuest)).Post("/guest", h.SignInAsGuest)
+			r.With(h.limited(rateLimitLogin)).Post("/login", h.Login)
+			// /refresh is the legacy alias of grant_type=refresh_token, so it
+			// draws from the same per-IP budget as /token.
+			r.With(h.limited(rateLimitToken)).Post("/refresh", h.Refresh)
+			r.With(h.gate()).Post("/logout", h.Logout)
+			// Email verification (EXC-11). GET serves the link in the email; POST
+			// serves front ends that post the token themselves.
+			r.With(h.gate()).Get("/verify-email", h.VerifyEmail)
+			r.With(h.gate()).Post("/verify-email", h.VerifyEmail)
+			r.With(h.gate()).Post("/resend-verification", h.ResendVerification)
+			// Password reset (EXC-12).
+			r.With(h.gate()).Post("/forgot-password", h.ForgotPassword)
+			r.With(h.gate()).Post("/reset-password", h.ResetPassword)
+			// OAuth2-shaped unified endpoint. Legacy routes above still work and
+			// share the same exchange helpers — no HTTP re-dispatch.
+			r.With(h.limited(rateLimitToken)).Post("/token", h.Token)
+			// Provider sign-in (EXC-662); a project without providers answers 404.
+			r.With(h.limited(rateLimitToken)).Get("/authorize", h.Authorize)
+			r.With(h.limited(rateLimitToken)).Get("/callback/{provider}", h.Callback)
+			// Emailed link or code (EXC-662); a project without it answers 404.
+			r.With(h.limited(rateLimitOTP)).Post("/otp", h.SendOTP)
+			r.With(h.limited(rateLimitToken)).Post("/verify", h.VerifyOTP)
+		})
 
 		// A signed-in end user's identities and own account (EXC-662); each
 		// answers 404 while its method is off for the project.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService))
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
 			r.Route("/user/identities", h.IdentityRoutes)
 		})
 		r.Group(func(r chi.Router) {
-			r.Use(h.requireUserAPI, middleware.RequireJWT(h.jwtService), requireEndUser)
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireUserAPI, requireEndUser)
 			r.Get("/user", h.GetUser)
 			r.With(h.limit(rateLimitToken)).Patch("/user", h.UpdateUser)
 			r.With(h.limit(rateLimitToken)).Post("/user/email/confirm", h.ConfirmEmailChange)
@@ -240,14 +261,14 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// the route registration site (instead of inside apikey.go) makes the
 		// auth requirement impossible to forget.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService))
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
 			r.Route("/api-keys", h.APIKeyRoutes)
 		})
 
 		// End-user roles (EXC-370): only the control plane's user-admin token
 		// or the project's secret-key token, checked here at registration.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService))
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
 			r.Use(requireUserManager)
 			r.Route("/users", h.UserRoutes)
 		})
@@ -274,6 +295,14 @@ func (h *AuthHandler) limit(route rateLimitRoute) func(http.Handler) http.Handle
 			return next
 		}
 		return route(h.limits, next)
+	}
+}
+
+// limited is limit followed by gate: a request over its budget is stopped before it costs a project lookup.
+func (h *AuthHandler) limited(route rateLimitRoute) func(http.Handler) http.Handler {
+	limit, gate := h.limit(route), h.gate()
+	return func(next http.Handler) http.Handler {
+		return limit(gate(next))
 	}
 }
 

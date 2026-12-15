@@ -153,6 +153,12 @@ func TestUsers_RefusedCallers(t *testing.T) {
 	for name, bearer := range refused {
 		for _, route := range userRoutes {
 			w := callUserRoute(r, route.method, route.path, bearer, route.body)
+			if strings.HasSuffix(name, "other project") {
+				if w.Code != 404 {
+					t.Errorf("%s: %s %s got %d, want 404", name, route.method, route.path, w.Code)
+				}
+				continue
+			}
 			if w.Code != 403 {
 				t.Errorf("%s: %s %s got %d, want 403", name, route.method, route.path, w.Code)
 				continue
@@ -164,7 +170,7 @@ func TestUsers_RefusedCallers(t *testing.T) {
 	}
 }
 
-func TestUsers_OtherProjectAnswersProjectMismatch(t *testing.T) {
+func TestUsers_OtherProjectAnswersNotFound(t *testing.T) {
 	r, key, _ := setupPlatformKeyRouter(t)
 	w := callUserRoute(r, http.MethodGet, usersPath, "", "")
 	if w.Code != 401 {
@@ -175,7 +181,7 @@ func TestUsers_OtherProjectAnswersProjectMismatch(t *testing.T) {
 		t.Errorf("garbage token: got %d, want 401", w.Code)
 	}
 	w = callUserRoute(r, http.MethodGet, usersPath, signUserAdmin(t, key, validUserAdmin("other-project")), "")
-	if w.Code != 403 || errorCode(t, w) != "token_project_mismatch" {
+	if w.Code != 404 || !strings.Contains(w.Body.String(), "project not found") {
 		t.Errorf("other project: got %d %s", w.Code, w.Body)
 	}
 }

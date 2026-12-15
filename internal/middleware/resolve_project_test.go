@@ -75,12 +75,33 @@ func TestResolveProjectLeavesInternalKeysAlone(t *testing.T) {
 	}
 }
 
-func TestResolveProjectRefusesWhatDoesNotResolve(t *testing.T) {
+func TestResolveProjectSendsAnUnknownIDOnUnderAKeyNoProjectHas(t *testing.T) {
+	w, seen := serveResolved(t, &fakeResolver{err: projectid.ErrNotFound}, nil, "/auth/default/db-abc/ping")
+	if w.Code != http.StatusNoContent || seen != "_unresolved" {
+		t.Errorf("code %d seen %q, want the handler to run under the unresolved key", w.Code, seen)
+	}
+}
+
+func TestRequireProjectAnswersAnUnresolvedIDAsNotFound(t *testing.T) {
+	r := chi.NewRouter()
+	r.Route("/auth/{orgSlug}/{projectId}", func(r chi.Router) {
+		r.Use(ResolveProject(&fakeResolver{err: projectid.ErrNotFound}, nil), RequireProject(nil))
+		r.Get("/ping", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/default/db-abc/ping", nil))
+	want := httptest.NewRecorder()
+	WriteProjectNotFound(want)
+	if w.Code != 404 || w.Body.String() != want.Body.String() {
+		t.Errorf("got %d %q, want the project-not-found answer %q", w.Code, w.Body, want.Body)
+	}
+}
+
+func TestResolveProjectRefusesWhatCannotBeTold(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
 		want int
 	}{
-		"unknown":     {projectid.ErrNotFound, http.StatusNotFound},
 		"unavailable": {projectid.ErrUnavailable, http.StatusServiceUnavailable},
 	} {
 		w, seen := serveResolved(t, &fakeResolver{err: tc.err}, nil, "/auth/default/db-abc/ping")
@@ -149,8 +170,8 @@ func TestAMalformedDBIDSpendsNoBudgetAndNoLookup(t *testing.T) {
 	hits := 0
 	admit := func(http.ResponseWriter, *http.Request) bool { hits++; return true }
 	w, _ := serveResolved(t, res, admit, "/auth/default/db-a%20b/ping")
-	if w.Code != http.StatusNotFound || hits != 0 || res.calls != 0 {
-		t.Errorf("code %d hits %d calls %d, want 404 0 0", w.Code, hits, res.calls)
+	if w.Code != http.StatusNoContent || hits != 0 || res.calls != 0 {
+		t.Errorf("code %d hits %d calls %d, want the unresolved key with 0 lookups", w.Code, hits, res.calls)
 	}
 }
 

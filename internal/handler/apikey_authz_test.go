@@ -89,10 +89,10 @@ func TestAPIKey_Create_CrossProjectForbidden(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != 403 {
-		t.Fatalf("cross-project token must be 403, got %d", w.Code)
+	if w.Code != 404 {
+		t.Fatalf("cross-project token must be the not-found answer, got %d", w.Code)
 	}
-	assertErrorContains(t, w.Body.Bytes(), "token project mismatch")
+	assertErrorContains(t, w.Body.Bytes(), "project not found")
 }
 
 func TestAPIKey_List_CrossProjectForbidden(t *testing.T) {
@@ -104,8 +104,8 @@ func TestAPIKey_List_CrossProjectForbidden(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != 403 {
-		t.Fatalf("cross-project list must be 403, got %d", w.Code)
+	if w.Code != 404 {
+		t.Fatalf("cross-project list must be 404, got %d", w.Code)
 	}
 }
 
@@ -118,8 +118,8 @@ func TestAPIKey_Revoke_CrossProjectForbidden(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != 403 {
-		t.Fatalf("cross-project revoke must be 403, got %d", w.Code)
+	if w.Code != 404 {
+		t.Fatalf("cross-project revoke must be 404, got %d", w.Code)
 	}
 }
 

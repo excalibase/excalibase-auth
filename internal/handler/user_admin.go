@@ -51,7 +51,7 @@ func requireUserManager(next http.Handler) http.Handler {
 		}
 		projectID := projectKey(r)
 		if claims.ProjectID != projectID {
-			httpError(w, "token_project_mismatch", http.StatusForbidden)
+			writeProjectNotFound(w)
 			return
 		}
 		actor, ok := userManagerActor(claims, projectID)

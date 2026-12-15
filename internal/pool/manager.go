@@ -391,6 +391,22 @@ func (m *Manager) GetProjectInfo(ctx context.Context, projectID string) (Project
 	return m.projectInfo(ctx, projectID, m.ttl, true)
 }
 
+// OrgSlug is the org the project belongs to, from its info. A project provisioning does not know is not
+// found; an info that names no org cannot be told, and is an error, never a guess.
+func (m *Manager) OrgSlug(ctx context.Context, projectID string) (string, bool, error) {
+	info, err := m.GetProjectInfo(ctx, projectID)
+	if errors.Is(err, ErrProjectNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.OrgSlug == "" {
+		return "", false, fmt.Errorf("project info of %s names no org", projectID)
+	}
+	return info.OrgSlug, true, nil
+}
+
 // GetProjectInfoWithin serves a cached copy younger than maxAge and otherwise
 // asks provisioning; a failed ask is an error, never the older copy.
 func (m *Manager) GetProjectInfoWithin(ctx context.Context, projectID string, maxAge time.Duration) (ProjectInfo, error) {
@@ -444,6 +460,9 @@ func (m *Manager) getJSON(ctx context.Context, url, what string, out any) error 
 		return transient(fmt.Errorf("%s request: %w", what, err))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %s returned 404", ErrProjectNotFound, what)
+	}
 	if resp.StatusCode != 200 {
 		return transientWhen(resp.StatusCode, fmt.Errorf("%s returned %d", what, resp.StatusCode))
 	}
