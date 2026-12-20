@@ -10,7 +10,10 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-const projectIDParam = "projectId"
+const (
+	projectIDParam = "projectId"
+	orgSlugParam   = "orgSlug"
+)
 
 // ProjectResolver maps a public db- id to the internal project key.
 type ProjectResolver interface {
@@ -49,6 +52,9 @@ func ResolveProject(res ProjectResolver, admit func(http.ResponseWriter, *http.R
 			if err != nil {
 				refuseProject(w, id, err)
 				return
+			}
+			if chi.URLParam(r, orgSlugParam) == id {
+				setRouteParam(r, orgSlugParam, key)
 			}
 			setRouteParam(r, projectIDParam, key)
 			next.ServeHTTP(w, r)
