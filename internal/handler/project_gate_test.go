@@ -123,6 +123,21 @@ func TestTheRightOrgIsServed(t *testing.T) {
 	}
 }
 
+// The SDK, Studio and the MCP server put the project's own id where the org goes when no org is given.
+func TestTheProjectsOwnIDStandsForItsOrg(t *testing.T) {
+	f := newGateFixture(t)
+	unknown := f.call(http.MethodPost, gateOrg, gateMissing, "token", "")
+
+	for _, project := range []string{gateProject, gateDBID} {
+		want := f.call(http.MethodPost, gateOrg, project, "token", "")
+		sameAnswer(t, project+" in both places", f.call(http.MethodPost, project, project, "token", ""), want)
+	}
+	sameAnswer(t, "a missing project in both places", f.call(http.MethodPost, gateMissing, gateMissing, "token", ""), unknown)
+	sameAnswer(t, "an unknown db- id in both places", f.call(http.MethodPost, gateNoDBID, gateNoDBID, "token", ""), unknown)
+	sameAnswer(t, "another project's id as the org", f.call(http.MethodPost, gateOther, gateProject, "token", ""), unknown)
+	sameAnswer(t, "a foreign token", f.call(http.MethodGet, gateProject, gateProject, gateKeysRoute, f.tokenOf(t, gateOther)), unknown)
+}
+
 func TestAnOrgThatCannotBeCheckedIsAnOutageNotANotFound(t *testing.T) {
 	f := newGateFixture(t)
 	f.infoStatus = http.StatusInternalServerError

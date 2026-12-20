@@ -50,7 +50,9 @@ func RequireProject(orgs ProjectOrgs) func(http.Handler) http.Handler {
 	}
 }
 
-// orgMatches reports whether the URL's org is the project's, having answered the request when it is not.
+// orgMatches reports whether the URL's org is the project's, having answered the request when it is not. The
+// project's own id stands for its org: that is what the SDK sends when it is given no org. The handlers
+// after it read the real org either way.
 func orgMatches(orgs ProjectOrgs, w http.ResponseWriter, r *http.Request) bool {
 	slug, found, err := orgs.OrgSlug(r.Context(), chi.URLParam(r, projectIDParam))
 	if err != nil {
@@ -58,9 +60,11 @@ func orgMatches(orgs ProjectOrgs, w http.ResponseWriter, r *http.Request) bool {
 		writeRetryLater(w, http.StatusServiceUnavailable, "project_lookup_unavailable", storeRetryAfterSeconds)
 		return false
 	}
-	if !found || slug != chi.URLParam(r, "orgSlug") {
+	named := chi.URLParam(r, orgSlugParam)
+	if !found || (named != slug && named != chi.URLParam(r, projectIDParam)) {
 		WriteProjectNotFound(w)
 		return false
 	}
+	setRouteParam(r, orgSlugParam, slug)
 	return true
 }
