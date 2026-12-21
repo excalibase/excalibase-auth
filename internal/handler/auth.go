@@ -403,8 +403,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// decodeRegisterRequest answers 400 for a body that is malformed, incomplete
-// or whose password breaks the policy.
+// decodeRegisterRequest answers 400 for a body that is malformed, incomplete,
+// whose address is not a bare email address or whose password breaks the policy.
 func decodeRegisterRequest(w http.ResponseWriter, r *http.Request) (domain.RegisterRequest, bool) {
 	var req domain.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -413,6 +413,10 @@ func decodeRegisterRequest(w http.ResponseWriter, r *http.Request) (domain.Regis
 	}
 	if req.Email == "" || req.FullName == "" {
 		httpError(w, errEmailAndNameRequired.Error(), 400)
+		return req, false
+	}
+	if !validAddress(req.Email) {
+		httpError(w, errInvalidEmail.Error(), 400)
 		return req, false
 	}
 	if err := validatePassword(req.Password); err != nil {

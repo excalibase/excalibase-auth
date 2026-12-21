@@ -83,3 +83,33 @@ func TestResetPassword_RefusesPasswordsOutsideThePolicy(t *testing.T) {
 		}
 	}
 }
+
+// Registration refuses a value that is not a bare address, with one answer for
+// every bad value, before any account lookup. The paired control is a good
+// address: it passes the check and fails later (the vault is unreachable here).
+func TestRegisterRefusesAnAddressThatIsNotAnEmail(t *testing.T) {
+	bad := map[string]string{
+		"no at sign":        "nope",
+		"no domain":         "a@",
+		"no local part":     "@b.c",
+		"display name form": "Name <a@b.c>",
+		"too long":          strings.Repeat("a", 300) + "@b.co",
+	}
+	for name, email := range bad {
+		t.Run(name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]string{"email": email, "password": "long-enough-1", "fullName": "A"})
+			code, resp := postUnit(t, "/register", string(body))
+			if code != 400 || resp["error"] != errInvalidEmail.Error() {
+				t.Errorf("got %d %v, want 400 %q", code, resp["error"], errInvalidEmail.Error())
+			}
+		})
+	}
+
+	t.Run("control: a good address passes the check", func(t *testing.T) {
+		body, _ := json.Marshal(map[string]string{"email": "a@b.co", "password": "long-enough-1", "fullName": "A"})
+		code, resp := postUnit(t, "/register", string(body))
+		if resp["error"] == errInvalidEmail.Error() || code == 201 {
+			t.Errorf("got %d %v, want a later failure that is not invalid_email", code, resp["error"])
+		}
+	})
+}
