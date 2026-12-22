@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/excalibase/auth/internal/config"
+	"github.com/excalibase/auth/internal/deadpeer"
 	custommw "github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,10 +33,9 @@ func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(str
 			"N replicas allow a client N times every limit. Set it whenever more than one replica runs.")
 		return custommw.NewRateLimits(limits), noStop, nil
 	}
-	// The parse error is dropped: it would echo the connection string.
-	poolConfig, err := pgxpool.ParseConfig(settings.DatabaseURL)
+	poolConfig, err := rateLimitPoolConfig(settings.DatabaseURL)
 	if err != nil {
-		return nil, nil, errRateLimitDSN
+		return nil, nil, err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
@@ -54,6 +54,19 @@ func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(str
 		pool.Close()
 	}
 	return custommw.NewRateLimitsFrom(limits, store.Budget), stop, nil
+}
+
+// rateLimitPoolConfig is the pool config of the shared store. The parse error
+// is dropped: it would echo the connection string.
+func rateLimitPoolConfig(databaseURL string) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, errRateLimitDSN
+	}
+	// No statement timeout covers a connect the pool carries on with after its
+	// request gave up, so the socket itself has to give up.
+	poolConfig.ConnConfig.DialFunc = deadpeer.DialContext
+	return poolConfig, nil
 }
 
 func sweepRateLimits(ctx context.Context, store *ratelimit.Postgres, every time.Duration, logf func(string, ...any)) {
