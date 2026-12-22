@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"net"
+	"os/exec"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcnetwork "github.com/testcontainers/testcontainers-go/network"
@@ -42,12 +42,6 @@ func TestRateLimitPool_GivesUpConnectingToAVanishedServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	docker, err := testcontainers.NewDockerClientWithOpts(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = docker.Close() })
-
 	poolConfig, err := rateLimitPoolConfig("postgres://limits:limits@" + net.JoinHostPort(ip, "5432") + "/limits?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -60,9 +54,8 @@ func TestRateLimitPool_GivesUpConnectingToAVanishedServer(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		cut := client.NetworkDisconnectOptions{Container: container.GetContainerID(), Force: true}
-		if _, err := docker.NetworkDisconnect(ctx, network.Name, cut); err != nil {
-			t.Error(err)
+		if out, err := exec.CommandContext(ctx, "docker", "network", "disconnect", "--force", network.Name, container.GetContainerID()).CombinedOutput(); err != nil {
+			t.Errorf("docker network disconnect: %v: %s", err, out)
 		}
 		return conn, nil
 	}

@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestDialContext_SetsBothLimits(t *testing.T) {
@@ -27,13 +25,13 @@ func TestDialContext_SetsBothLimits(t *testing.T) {
 	}
 	got := map[int]int{}
 	if err := raw.Control(func(fd uintptr) {
-		for _, option := range []int{unix.TCP_USER_TIMEOUT, syscall.TCP_KEEPIDLE, syscall.TCP_KEEPINTVL, syscall.TCP_KEEPCNT} {
-			got[option], _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, option)
+		for _, option := range []int{tcpUserTimeout, syscall.TCP_KEEPIDLE, syscall.TCP_KEEPINTVL, syscall.TCP_KEEPCNT} {
+			got[option], _ = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, option)
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[int]int{unix.TCP_USER_TIMEOUT: 25000, syscall.TCP_KEEPIDLE: 10, syscall.TCP_KEEPINTVL: 5, syscall.TCP_KEEPCNT: 3}
+	want := map[int]int{tcpUserTimeout: 25000, syscall.TCP_KEEPIDLE: 10, syscall.TCP_KEEPINTVL: 5, syscall.TCP_KEEPCNT: 3}
 	for option, value := range want {
 		if got[option] != value {
 			t.Errorf("socket option %d = %d, want %d", option, got[option], value)

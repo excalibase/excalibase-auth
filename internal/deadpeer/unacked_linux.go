@@ -4,9 +4,10 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
+
+// tcpUserTimeout is Linux TCP_USER_TIMEOUT, which the frozen syscall package lacks.
+const tcpUserTimeout = 0x12
 
 // limitUnacked is the dialer's Control: it puts UnackedTimeout on a TCP socket
 // before it connects, so the SYN is bounded too. A Unix socket has no network
@@ -17,7 +18,7 @@ func limitUnacked(network, _ string, conn syscall.RawConn) error {
 	}
 	var setErr error
 	if err := conn.Control(func(fd uintptr) {
-		setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, int(UnackedTimeout.Milliseconds()))
+		setErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout, int(UnackedTimeout.Milliseconds()))
 	}); err != nil {
 		return err
 	}

@@ -3,9 +3,8 @@ package pool
 import (
 	"context"
 	"net"
+	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 // EXC-1043: the read and write deadlines bound a call; the socket itself must
@@ -32,7 +31,7 @@ func TestTenantPool_DialsWithUnackedTimeout(t *testing.T) {
 	var ms int
 	var getErr error
 	if err := raw.Control(func(fd uintptr) {
-		ms, getErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT)
+		ms, getErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout)
 	}); err != nil || getErr != nil {
 		t.Fatal(err, getErr)
 	}
@@ -40,3 +39,6 @@ func TestTenantPool_DialsWithUnackedTimeout(t *testing.T) {
 		t.Errorf("TCP_USER_TIMEOUT = %d ms, want 25000", ms)
 	}
 }
+
+// Linux TCP_USER_TIMEOUT, which the frozen syscall package lacks.
+const tcpUserTimeout = 0x12

@@ -3,9 +3,8 @@ package main
 import (
 	"context"
 	"net"
+	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/excalibase/auth/internal/config"
 )
@@ -51,9 +50,9 @@ func TestRateLimitPool_DialsWithUnackedTimeout(t *testing.T) {
 func userTimeoutToPort(t *testing.T, port int) int {
 	t.Helper()
 	for fd := 3; fd < 1024; fd++ {
-		peer, err := unix.Getpeername(fd)
-		if in4, ok := peer.(*unix.SockaddrInet4); err == nil && ok && in4.Port == port {
-			ms, err := unix.GetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT)
+		peer, err := syscall.Getpeername(fd)
+		if in4, ok := peer.(*syscall.SockaddrInet4); err == nil && ok && in4.Port == port {
+			ms, err := syscall.GetsockoptInt(fd, syscall.IPPROTO_TCP, tcpUserTimeout)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -63,3 +62,6 @@ func userTimeoutToPort(t *testing.T, port int) int {
 	t.Fatalf("no socket connected to port %d", port)
 	return 0
 }
+
+// Linux TCP_USER_TIMEOUT, which the frozen syscall package lacks.
+const tcpUserTimeout = 0x12
