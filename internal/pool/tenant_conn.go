@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/excalibase/auth/internal/deadpeer"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,7 +75,7 @@ func parseTenantURL(record credentialRecord, sslMode string) (*pgxpool.Config, e
 		return nil, errors.New("credential record does not form a valid connection")
 	}
 	config.ConnConfig.ConnectTimeout = connectTimeout
-	config.ConnConfig.DialFunc = boundIO(config.ConnConfig.DialFunc, ioTimeout)
+	config.ConnConfig.DialFunc = boundIO(deadpeer.DialContext, ioTimeout)
 	return config, nil
 }
 
