@@ -255,7 +255,7 @@ curl -X PUT http://localhost:24000/auth/my-org/my-project/users/1/role \
 
 ### Prerequisites
 
-- Go 1.26.10+
+- Go 1.26.12+
 - Docker (for tests and local development)
 
 ### Option 1: Docker Compose (Recommended)
