@@ -1,3 +1,14 @@
+{{- $several := gt (int .Values.replicaCount) 1 }}
+{{- if .Values.autoscaling.enabled }}
+{{- $several = gt (int .Values.autoscaling.maxReplicas) 1 }}
+{{- end }}
+{{- $store := .Values.rateLimit.sharedStore.existingSecret }}
+{{- range .Values.extraEnv }}
+{{- if hasPrefix "RATE_LIMIT_DATABASE_URL" (.name | toString) }}{{ $store = .name }}{{ end }}
+{{- end }}
+{{- if and $several .Values.rateLimit.enabled (not $store) }}
+{{- fail "more than one auth replica needs one shared rate-limit count: set rateLimit.sharedStore.existingSecret (docs/rate-limit-keys.md), or run one replica" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
