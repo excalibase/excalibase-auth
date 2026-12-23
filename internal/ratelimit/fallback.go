@@ -185,6 +185,11 @@ func (b *fallbackBudget) Reserve(ctx context.Context, key string) (Admission, er
 		b.of.answeredLocally(ReasonStoreDown)
 		return b.local.Reserve(ctx, key)
 	}
+	// This replica's own count is asked too.
+	own, err := b.local.Exhausted(ctx, key)
+	if err != nil || !own.Allowed {
+		return Admission{RetryAfter: own.RetryAfter}, err
+	}
 	admission, err := b.shared.Reserve(ctx, key)
 	// The places are in the store, which is up: with no connection free, ask
 	// again rather than hand out places of this replica's own.
