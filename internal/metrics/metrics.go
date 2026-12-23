@@ -52,6 +52,13 @@ var (
 	}, []string{"route"})
 )
 
+// RateLimitStoreDown is 1 while the shared rate-limit store does not answer and
+// this replica counts the limits on its own (EXC-1195).
+var RateLimitStoreDown = promauto.NewGauge(prometheus.GaugeOpts{
+	Name: "auth_rate_limit_store_down",
+	Help: "1 while rate limits are counted per replica because the shared store does not answer.",
+})
+
 // Handler serves the Prometheus exposition format for scraping.
 func Handler() http.Handler {
 	return promhttp.Handler()

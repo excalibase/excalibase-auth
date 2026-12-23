@@ -50,9 +50,11 @@ WHERE key = $1 AND window_start = $2 AND expires_at > now()`
 )
 
 const (
-	// storeTimeout bounds one statement, so a hung store refuses quickly
-	// instead of holding credential requests open.
-	storeTimeout = 2 * time.Second
+	// storeTimeout bounds what a credential request waits for the store: past
+	// it the store counts as down.
+	storeTimeout = 500 * time.Millisecond
+	// maintenanceTimeout bounds a sweep batch, which no request waits for.
+	maintenanceTimeout = 2 * time.Second
 	// sweepBatch bounds one delete so a sweep never holds a long lock;
 	// sweepMaxBatches bounds one run.
 	sweepBatch      = 1000
@@ -81,12 +83,25 @@ func (p *Postgres) Check(ctx context.Context) error {
 	return nil
 }
 
+// probeKey is a budget of the probe's own, far too large to run out.
+const (
+	probeScope = "auth.probe"
+	probeLimit = 1 << 30
+)
+
+// Probe counts one hit, so a store that answers reads but refuses writes (a
+// standby, a missing grant) does not pass.
+func (p *Postgres) Probe(ctx context.Context) error {
+	_, err := p.Budget(probeScope, probeLimit, time.Minute).Allow(ctx, probeScope)
+	return err
+}
+
 // Sweep deletes ended windows in batches and says how many. Ended rows are
 // harmless (the next hit reuses them), so this only bounds the table's size.
 func (p *Postgres) Sweep(ctx context.Context) (int64, error) {
 	var total int64
 	for range sweepMaxBatches {
-		tag, err := p.exec(ctx, sweepSQL, sweepBatch)
+		tag, err := p.execWithin(ctx, maintenanceTimeout, sweepSQL, sweepBatch)
 		if err != nil {
 			return total, fmt.Errorf("ratelimit: sweep: %w", err)
 		}
@@ -99,7 +114,11 @@ func (p *Postgres) Sweep(ctx context.Context) (int64, error) {
 }
 
 func (p *Postgres) exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	return p.execWithin(ctx, storeTimeout, sql, args...)
+}
+
+func (p *Postgres) execWithin(ctx context.Context, limit time.Duration, sql string, args ...any) (pgconn.CommandTag, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return p.pool.Exec(ctx, sql, args...)
 }

@@ -73,8 +73,8 @@ app:
 #
 # With sharedStore unset, counters live in each pod's memory, so every budget
 # below is enforced per replica: with N replicas a client can spend up to
-# N x the value. Any install with replicaCount > 1 or autoscaling must set
-# sharedStore so every replica spends one budget (docs/rate-limit-keys.md).
+# N x the value. The chart refuses to render more than one replica without
+# sharedStore, so every replica spends one budget (docs/rate-limit-keys.md).
 # ---------------------------------------------------------------------------
 rateLimit:
   enabled: true
@@ -95,8 +95,8 @@ rateLimit:
   trustedProxyCIDRs: ""
   # Postgres DSN of a role with SELECT, INSERT, UPDATE, DELETE on the
   # platform's shared_rate_limits table, read from an existing Secret and
-  # passed as RATE_LIMIT_DATABASE_URL. Auth runs no DDL. If the store fails,
-  # the credential endpoints answer 503 instead of passing requests.
+  # passed as RATE_LIMIT_DATABASE_URL. Auth runs no DDL. While the store does
+  # not answer, each replica counts on its own.
   # Off by default, which suits a single replica.
   sharedStore:
     existingSecret: ""

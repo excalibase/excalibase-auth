@@ -7,6 +7,7 @@ import (
 
 	"github.com/excalibase/auth/internal/config"
 	"github.com/excalibase/auth/internal/deadpeer"
+	"github.com/excalibase/auth/internal/metrics"
 	custommw "github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +16,10 @@ import (
 // rateLimitSweepEvery is how often ended windows are deleted from the shared
 // table. Every replica sweeps; batches keep each delete short.
 const rateLimitSweepEvery = 10 * time.Minute
+
+// rateLimitProbeEvery is how often a replica counting on its own asks the shared
+// store whether it answers again.
+const rateLimitProbeEvery = 5 * time.Second
 
 // noStop is the stop for the in-process limiter, which owns nothing to close.
 func noStop() {
@@ -25,7 +30,8 @@ var errRateLimitDSN = errors.New("RATE_LIMIT_DATABASE_URL is not a valid Postgre
 
 // newRateLimits builds the credential limits: one budget shared by every
 // replica when RATE_LIMIT_DATABASE_URL names the store, else counted in
-// process. The returned stop ends the sweeper and closes the pool.
+// process. While the store does not answer each replica counts on its own
+// (EXC-1195). The returned stop ends the sweeper and probe and closes the pool.
 func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(string, ...any)) (*custommw.RateLimits, func(), error) {
 	limits := custommw.RateLimitConfigFrom(settings)
 	if settings.DatabaseURL == "" {
@@ -42,18 +48,34 @@ func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(str
 		return nil, nil, errRateLimitDSN
 	}
 	store := ratelimit.NewPostgres(pool)
-	if err := store.Check(ctx); err != nil {
-		logf("auth.rate_limit.store_check_failed cause=%s: credential endpoints answer 503 until the shared store answers", ratelimit.Cause(err))
+	fallback := ratelimit.NewFallback(store.Budget, ratelimit.MemoryFactory(), ratelimit.FallbackHooks{
+		Probe: store.Probe,
+		Logf:  logf,
+		State: setRateLimitStoreDown,
+	})
+	setRateLimitStoreDown(false)
+	if err := store.Probe(ctx); err != nil {
+		logf("auth.rate_limit.store_check_failed cause=%s", ratelimit.Cause(err))
+		fallback.Trip(ctx, err)
 	} else {
 		logf("rate limits are shared through Postgres")
 	}
-	sweepCtx, cancel := context.WithCancel(ctx)
-	go sweepRateLimits(sweepCtx, store, rateLimitSweepEvery, logf)
+	background, cancel := context.WithCancel(ctx)
+	go sweepRateLimits(background, store, rateLimitSweepEvery, logf)
+	go fallback.Run(background, rateLimitProbeEvery)
 	stop := func() {
 		cancel()
 		pool.Close()
 	}
-	return custommw.NewRateLimitsFrom(limits, store.Budget), stop, nil
+	return custommw.NewRateLimitsFrom(limits, fallback.Budget), stop, nil
+}
+
+func setRateLimitStoreDown(down bool) {
+	value := 0.0
+	if down {
+		value = 1
+	}
+	metrics.RateLimitStoreDown.Set(value)
 }
 
 // rateLimitPoolConfig is the pool config of the shared store. The parse error
