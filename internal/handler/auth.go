@@ -552,6 +552,7 @@ func (h *AuthHandler) authenticate(ctx context.Context, accounts accountLookup, 
 	if checkErr != nil {
 		return store.Account{}, 503, errHashingBusy
 	}
+	middleware.PasswordChecked(ctx, err == nil && matched)
 	if err != nil || !matched {
 		return store.Account{}, 401, errInvalidCredentials
 	}

@@ -361,7 +361,7 @@ Windows), or the custom scheme an Electron app registers. `null` (Electron
 | Per project | `{projectId}` from the URL | 60/min register |
 | Per identity | SHA-256 of the project id and email (never logged or stored in clear) | 5 failed logins per 15 min, on `/login` and `/token` with `grant_type=password`; a successful login clears the counter |
 
-`/login` and `/token` take one JSON object of at most 1 MiB. Anything else, or a password sign-in without an email, is answered `400` before any password is checked.
+`/login` and `/token` take one JSON object of at most 1 MiB. Anything else, or a password sign-in without an email, with an email over 320 characters or a password over 1 KiB, is answered `400` before any password is checked.
 
 A throttled request gets `429` with a `Retry-After` header and the body:
 

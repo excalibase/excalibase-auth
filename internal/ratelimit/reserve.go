@@ -35,6 +35,8 @@ const (
 	// checkLease is how long a place is held if nothing gives it back, as when
 	// the process stops mid-check.
 	checkLease = 30 * time.Second
+	// lateReleaseTimeout is what the second try at a release may take.
+	lateReleaseTimeout = 2 * time.Second
 	// maxPlaces bounds the rows one Reserve reads, whatever the limit.
 	maxPlaces = 64
 
@@ -123,7 +125,17 @@ func (c *sharedCheck) Right(ctx context.Context) error {
 
 func (c *sharedCheck) Unknown(ctx context.Context) error {
 	if err := c.budget.store.write(ctx, releaseSQL, c.place, c.takenAt); err != nil {
+		go c.releaseLate()
 		return fmt.Errorf("ratelimit: %s: release: %w", c.budget.scope, err)
 	}
 	return nil
+}
+
+// releaseLate tries once more, with more time and nobody waiting: a place left
+// behind is held until its lease ends.
+func (c *sharedCheck) releaseLate() {
+	ctx, cancel := context.WithTimeout(context.Background(), lateReleaseTimeout)
+	defer cancel()
+	// A second failure is left to the lease.
+	_, _ = c.budget.store.pool.Exec(ctx, releaseSQL, c.place, c.takenAt)
 }
