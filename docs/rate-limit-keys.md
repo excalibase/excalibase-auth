@@ -51,6 +51,7 @@ Auth's scopes:
 | `auth.otp_ip` | client IP | `RATE_LIMIT_OTP_PER_IP` per window |
 | `auth.register_project` | project id | `RATE_LIMIT_REGISTER_PER_PROJECT` per window |
 | `auth.login_failures` | hashed project id and email | `RATE_LIMIT_LOGIN_FAILURES` per `RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS` |
+| `auth.login_failures.running` | hashed project id and email, plus a place number | one row per password check in progress, at most the failure limit, 30 s at the longest |
 | `auth.register_refund` | client IP | half the register budget: refunds of load refusals |
 | `auth.login_refund` | client IP | half the login budget |
 | `auth.token_refund` | client IP | half the token budget |

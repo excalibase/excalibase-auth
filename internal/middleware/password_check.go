@@ -1,0 +1,157 @@
+package middleware
+
+import (
+	"context"
+	"encoding/json"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/excalibase/auth/internal/metrics"
+	"github.com/excalibase/auth/internal/ratelimit"
+)
+
+const (
+	// maxCheckWait is how long a sign-in waits while other checks of the same
+	// account hold every place.
+	maxCheckWait   = 5 * time.Second
+	firstCheckPoll = 10 * time.Millisecond
+	lastCheckPoll  = 200 * time.Millisecond
+	// How many sign-ins may wait at once in this copy, so that waiting cannot
+	// fill the store's pool or the memory.
+	maxWaitingPerAccount = 32
+	maxWaitingPerCopy    = 256
+
+	tooManyAtOnce           = "Too many sign-ins for this account at the same moment. Try again in a moment."
+	tooManyAtOnceRetryAfter = 1
+)
+
+// waitingRoom counts the sign-ins waiting for a place.
+type waitingRoom struct {
+	mu      sync.Mutex
+	total   int
+	waiting map[string]int
+}
+
+func (room *waitingRoom) enter(key string) bool {
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	if room.total >= maxWaitingPerCopy || room.waiting[key] >= maxWaitingPerAccount {
+		return false
+	}
+	if room.waiting == nil {
+		room.waiting = map[string]int{}
+	}
+	room.total++
+	room.waiting[key]++
+	return true
+}
+
+func (room *waitingRoom) leave(key string) {
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	room.total--
+	if room.waiting[key]--; room.waiting[key] <= 0 {
+		delete(room.waiting, key)
+	}
+}
+
+func (room *waitingRoom) count() int {
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	return room.total
+}
+
+// reserve asks for a place, and while running checks hold them all waits a
+// bounded time for one.
+func (rl *RateLimits) reserve(ctx context.Context, key string) (ratelimit.Admission, error) {
+	// A reservation that was made must be known, so the caller hanging up does
+	// not abandon the store call half way.
+	ask := func() (ratelimit.Admission, error) {
+		return rl.loginFailures.Reserve(context.WithoutCancel(ctx), key)
+	}
+	admission, err := ask()
+	if err != nil || !admission.Busy || !rl.waiting.enter(key) {
+		return admission, err
+	}
+	defer rl.waiting.leave(key)
+	deadline := time.NewTimer(rl.checkWait)
+	defer deadline.Stop()
+	for pause := firstCheckPoll; admission.Busy && err == nil; pause = min(2*pause, lastCheckPoll) {
+		select {
+		case <-ctx.Done():
+			return admission, nil
+		case <-deadline.C:
+			return admission, nil
+		case <-time.After(pause + rand.N(pause)):
+			admission, err = ask()
+		}
+	}
+	return admission, err
+}
+
+// PasswordCheck is one admitted password check. Close it in all cases.
+type PasswordCheck struct {
+	ctx     context.Context
+	route   string
+	check   ratelimit.Check
+	settled bool
+}
+
+// Settle records whether the password was right. A store error is only logged:
+// the answer is already decided.
+func (c *PasswordCheck) Settle(matched bool) {
+	outcome := c.check.Wrong
+	if matched {
+		outcome = c.check.Right
+	}
+	c.finish(outcome)
+}
+
+// Close gives the place back if nothing was settled.
+func (c *PasswordCheck) Close() { c.finish(c.check.Unknown) }
+
+// finish outlives the request: a caller that hangs up still pays for a guess.
+func (c *PasswordCheck) finish(outcome func(context.Context) error) {
+	if c.settled {
+		return
+	}
+	c.settled = true
+	if err := outcome(c.ctx); err != nil {
+		logStoreFailure(c.route, err)
+	}
+}
+
+// BeginPasswordCheck admits one check of a project's address, under the lock
+// sign-in uses. When it may not run it has written the refusal.
+func (rl *RateLimits) BeginPasswordCheck(w http.ResponseWriter, r *http.Request, route, projectID, address string) (*PasswordCheck, bool) {
+	return rl.beginCheck(w, r, route, ratelimit.IdentityKey(projectID, address))
+}
+
+func (rl *RateLimits) beginCheck(w http.ResponseWriter, r *http.Request, route, key string) (*PasswordCheck, bool) {
+	admission, err := rl.reserve(r.Context(), key)
+	switch {
+	case err != nil:
+		refuseUncounted(w, route, err)
+	case admission.Check != nil:
+		return &PasswordCheck{ctx: context.WithoutCancel(r.Context()), route: route, check: admission.Check}, true
+	case admission.Busy:
+		// No password was checked, so the attempt is not charged to the client.
+		MarkBusy(r.Context())
+		rejectAtOnce(w, route)
+	default:
+		reject(w, route, ratelimit.Decision{RetryAfter: admission.RetryAfter})
+	}
+	return nil, false
+}
+
+func rejectAtOnce(w http.ResponseWriter, route string) {
+	metrics.RateLimited.WithLabelValues(route).Inc()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", strconv.Itoa(tooManyAtOnceRetryAfter))
+	w.WriteHeader(http.StatusTooManyRequests)
+	// The status is already sent; a client that left cannot be told more.
+	_ = json.NewEncoder(w).Encode(map[string]any{errorField: tooManyAtOnce, "retryAfter": tooManyAtOnceRetryAfter})
+}

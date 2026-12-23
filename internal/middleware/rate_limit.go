@@ -101,6 +101,8 @@ type RateLimits struct {
 	loginRefunds    ratelimit.Budget
 	tokenRefunds    ratelimit.Budget
 	trusted         []*net.IPNet
+	waiting         waitingRoom
+	checkWait       time.Duration
 }
 
 // refundAllowance is half a route's per-IP budget, at least one.
@@ -126,6 +128,7 @@ func NewRateLimitsFrom(cfg RateLimitConfig, budget ratelimit.Factory) *RateLimit
 		loginRefunds:    budget(scopeLoginRefund, refundAllowance(cfg.LoginPerIP), cfg.Window),
 		tokenRefunds:    budget(scopeTokenRefund, refundAllowance(cfg.TokenPerIP), cfg.Window),
 		trusted:         cfg.TrustedProxyCIDRs,
+		checkWait:       maxCheckWait,
 	}
 }
 
@@ -231,44 +234,6 @@ func (rl *RateLimits) tokenBudget(guarded http.Handler) http.Handler {
 	})
 }
 
-// PasswordLockedOut is whether a project's address used up its failed password
-// checks; a password checked on another route shares the sign-in lock. A lock it
-// cannot read is an error, which callers must refuse (see RefuseUncounted).
-func (rl *RateLimits) PasswordLockedOut(ctx context.Context, projectID, address string) (bool, error) {
-	decision, err := rl.loginFailures.Exhausted(ctx, ratelimit.IdentityKey(projectID, address))
-	if err != nil {
-		return false, err
-	}
-	return decision.Blocked(), nil
-}
-
-// RefuseUncounted answers 503 with Retry-After for a limit the store could
-// not read, for routes that check limits outside the middleware.
-func RefuseUncounted(w http.ResponseWriter, route string, err error) {
-	refuseUncounted(w, route, err)
-}
-
-// RecordPasswordCheck charges a failed check to a project's address or clears its count.
-func (rl *RateLimits) RecordPasswordCheck(ctx context.Context, projectID, address string, matched bool) {
-	rl.recordOutcome(ctx, routeLogin, ratelimit.IdentityKey(projectID, address), matched)
-}
-
-// recordOutcome charges a failure to the identity lock or clears it. The
-// response is already decided, so a store error is only logged. The charge
-// outlives the request: a client that hangs up must still pay for its guess.
-func (rl *RateLimits) recordOutcome(ctx context.Context, route, key string, matched bool) {
-	ctx = context.WithoutCancel(ctx)
-	var err error
-	if matched {
-		err = rl.loginFailures.Reset(ctx, key)
-	} else {
-		_, err = rl.loginFailures.Allow(ctx, key)
-	}
-	if err != nil {
-		logStoreFailure(route, err)
-	}
-}
-
 type busyKey struct{}
 
 // MarkBusy tells the rate limiter the request was refused because password
@@ -331,11 +296,9 @@ func (rl *RateLimits) clientIP(r *http.Request) string {
 	return ratelimit.ClientIP(r, rl.trusted)
 }
 
-// identityGuard implements "check before, charge after" for the sign-in lock
-// of one address in one project: a locked one is rejected without touching the
-// database; otherwise the handler runs and its status decides whether to record
-// a failure (401/403) or clear the counter (2xx). Other statuses (400, 5xx)
-// leave the counter untouched. identityOf names the address a body signs in as,
+// identityGuard holds the sign-in lock of one address in one project around
+// the handler: a place is reserved before the password is checked, and the
+// handler's status settles it. identityOf names the address a body signs in as,
 // and whether it checks a password at all; such a body without an address is
 // refused, as is a body RequestBody cannot read.
 func identityGuard[T signInBody](rl *RateLimits, next http.Handler, route string, identityOf func(T) (string, bool)) http.Handler {
@@ -356,22 +319,19 @@ func identityGuard[T signInBody](rl *RateLimits, next http.Handler, route string
 			refuseUnreadableBody(w)
 			return
 		}
-		decision, err := rl.loginFailures.Exhausted(r.Context(), key)
-		if err != nil {
-			refuseUncounted(w, route, err)
+		check, ok := rl.beginCheck(w, r, route, key)
+		if !ok {
 			return
 		}
-		if decision.Blocked() {
-			reject(w, route, decision)
-			return
-		}
+		// Whatever ends the handler, the place is given back.
+		defer check.Close()
 		ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
 		switch status := ww.Status(); {
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			rl.recordOutcome(r.Context(), route, key, false)
+		case status == http.StatusUnauthorized:
+			check.Settle(false)
 		case status >= 200 && status < 300:
-			rl.recordOutcome(r.Context(), route, key, true)
+			check.Settle(true)
 		}
 	})
 }
