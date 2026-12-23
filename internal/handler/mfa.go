@@ -15,6 +15,7 @@ import (
 	"github.com/excalibase/auth/internal/mfa"
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -279,7 +280,7 @@ func (h *AuthHandler) ChallengeFactor(w http.ResponseWriter, r *http.Request) {
 	challengeID := uuid.NewString()
 	expiresAt := time.Now().Add(mfaChallengeTTL).UTC().Truncate(time.Second)
 	err := db.CreateChallenge(r.Context(), middleware.ClaimsFromContext(r.Context()).UserID,
-		chi.URLParam(r, "factorId"), challengeID, otpSenderKey(h.clientIP(r)), expiresAt)
+		chi.URLParam(r, "factorId"), challengeID, ratelimit.ClientKey(h.clientIP(r)), expiresAt)
 	if err != nil {
 		writeStoreFailure(w, err, codeFactorNotFound)
 		return

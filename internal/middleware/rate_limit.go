@@ -135,6 +135,7 @@ func NewRateLimitsFrom(cfg RateLimitConfig, budget ratelimit.Factory) *RateLimit
 // Register throttles POST /register per client IP and per project.
 func (rl *RateLimits) Register(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
 		ctx := r.Context()
 		ip := rl.clientIP(r)
 		ipHit, ok := admit(w, r, routeRegister, rl.registerIP, ip)
@@ -162,6 +163,7 @@ func (rl *RateLimits) Register(next http.Handler) http.Handler {
 // counted in the project's database, so guests leave /register's budget alone.
 func (rl *RateLimits) Guest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
 		if _, ok := admit(w, r, routeRegister, rl.registerIP, rl.clientIP(r)); ok {
 			next.ServeHTTP(w, r)
 		}
@@ -187,6 +189,7 @@ func (rl *RateLimits) AllowSignup(ctx context.Context, projectID string) bool {
 // and per-project budgets live in the project's database.
 func (rl *RateLimits) OTP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
 		if _, ok := admit(w, r, routeOTP, rl.otpIP, rl.clientIP(r)); ok {
 			next.ServeHTTP(w, r)
 		}
@@ -198,6 +201,7 @@ func (rl *RateLimits) OTP(next http.Handler) http.Handler {
 func (rl *RateLimits) Login(next http.Handler) http.Handler {
 	guarded := identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) (string, bool) { return body.Email, true })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
 		ip := rl.clientIP(r)
 		hit, ok := admit(w, r, routeLogin, rl.loginIP, ip)
 		if !ok {
@@ -225,6 +229,7 @@ func (rl *RateLimits) TokenPerIP(next http.Handler) http.Handler {
 // tokenBudget spends the /token per-IP budget around guarded.
 func (rl *RateLimits) tokenBudget(guarded http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
 		ip := rl.clientIP(r)
 		hit, ok := admit(w, r, routeToken, rl.tokenIP, ip)
 		if !ok {
@@ -293,7 +298,12 @@ func refund(ctx context.Context, budget ratelimit.Budget, key string, taken rate
 }
 
 func (rl *RateLimits) clientIP(r *http.Request) string {
-	return ratelimit.ClientIP(r, rl.trusted)
+	return ratelimit.ClientKey(ratelimit.ClientIP(r, rl.trusted))
+}
+
+// timedRequest is r with one allowance of waiting for a shared store.
+func timedRequest(r *http.Request) *http.Request {
+	return r.WithContext(ratelimit.WithStoreTime(r.Context()))
 }
 
 // identityGuard holds the sign-in lock of one address in one project around

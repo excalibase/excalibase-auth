@@ -1,6 +1,10 @@
 package handler
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/excalibase/auth/internal/ratelimit"
+)
 
 func TestOTPSenderKeyGroupsAnIPv6NetworkByItsPrefix(t *testing.T) {
 	for raw, want := range map[string]string{
@@ -11,8 +15,8 @@ func TestOTPSenderKeyGroupsAnIPv6NetworkByItsPrefix(t *testing.T) {
 		"not-an-ip":               "not-an-ip",
 		"":                        "",
 	} {
-		if got := otpSenderKey(raw); got != want {
-			t.Errorf("otpSenderKey(%q) = %q, want %q", raw, got, want)
+		if got := ratelimit.ClientKey(raw); got != want {
+			t.Errorf("ratelimit.ClientKey(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }

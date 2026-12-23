@@ -2,17 +2,27 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 )
 
+// Why a single decision was made from this replica's own count.
+const (
+	ReasonStoreDown   = "store_down"
+	ReasonPoolBusy    = "pool_busy"
+	ReasonRequestTime = "request_time"
+)
+
 // FallbackHooks are what a Fallback tells the process around it. Probe asks the
 // shared store whether it can count again; State hears every change between
-// sharing (false) and counting per replica (true).
+// sharing (false) and counting per replica (true). Local, if set, hears every
+// call answered from the replica's own count, with its reason.
 type FallbackHooks struct {
 	Probe func(context.Context) error
 	Logf  func(format string, args ...any)
 	State func(down bool)
+	Local func(reason string)
 }
 
 // Fallback counts in a shared store and, while that store does not answer, in
@@ -71,17 +81,34 @@ func (f *Fallback) ProbeOnce(ctx context.Context) {
 func (f *Fallback) Trip(ctx context.Context, err error) { f.fail(ctx, err) }
 
 // fail records a store error and reports whether the replica's own count may
-// answer. A request that was cancelled says nothing about the store.
+// answer. A request that was cancelled says nothing about the store, and
+// neither does a full pool or a request out of time: those answer this call
+// locally and leave the next one to the store.
 func (f *Fallback) fail(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	switch {
+	case errors.Is(err, ErrStoreBusy):
+		f.answeredLocally(ReasonPoolBusy)
+		return true
+	case errors.Is(err, ErrOutOfTime):
+		f.answeredLocally(ReasonRequestTime)
+		return true
+	}
+	f.answeredLocally(ReasonStoreDown)
 	if f.down.CompareAndSwap(false, true) {
 		f.downSince.Store(time.Now().UnixNano())
 		f.hooks.Logf("auth.rate_limit.store_down cause=%s: each replica counts on its own until the shared store answers", Cause(err))
 		f.hooks.State(true)
 	}
 	return true
+}
+
+func (f *Fallback) answeredLocally(reason string) {
+	if f.hooks.Local != nil {
+		f.hooks.Local(reason)
+	}
 }
 
 type fallbackBudget struct {
@@ -92,6 +119,7 @@ type fallbackBudget struct {
 
 func (b *fallbackBudget) Allow(ctx context.Context, key string) (Decision, error) {
 	if b.of.down.Load() {
+		b.of.answeredLocally(ReasonStoreDown)
 		return b.local.Allow(ctx, key)
 	}
 	decision, err := b.shared.Allow(ctx, key)
@@ -111,7 +139,9 @@ func (b *fallbackBudget) Allow(ctx context.Context, key string) (Decision, error
 }
 
 func (b *fallbackBudget) Exhausted(ctx context.Context, key string) (Decision, error) {
-	if !b.of.down.Load() {
+	if b.of.down.Load() {
+		b.of.answeredLocally(ReasonStoreDown)
+	} else {
 		decision, err := b.shared.Exhausted(ctx, key)
 		if err == nil || !b.of.fail(ctx, err) {
 			return decision, err

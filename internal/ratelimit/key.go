@@ -101,6 +101,21 @@ func contains(nets []*net.IPNet, ip net.IP) bool {
 	return false
 }
 
+// ClientKey is what a per-client limit counts: an IPv4 address, or an IPv6 /64,
+// which one subscriber usually holds whole.
+func ClientKey(ip string) string {
+	parsed := net.ParseIP(ip)
+	switch {
+	case parsed == nil:
+		return ip
+	case parsed.To4() != nil:
+		return parsed.To4().String()
+	default:
+		prefix := net.CIDRMask(64, 128)
+		return (&net.IPNet{IP: parsed.Mask(prefix), Mask: prefix}).String()
+	}
+}
+
 // IdentityKey derives a stable, non-reversible limiter key for one sign-in
 // address of one project. The digest is what gets stored and what any
 // diagnostic could safely reference; the raw address never leaves the request.

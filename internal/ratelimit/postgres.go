@@ -77,7 +77,7 @@ func (p *Postgres) Budget(scope string, limit int, window time.Duration) Budget 
 
 // Check proves the table is there and readable by this role.
 func (p *Postgres) Check(ctx context.Context) error {
-	if _, err := p.exec(ctx, checkSQL); err != nil {
+	if _, err := p.execWithin(ctx, storeTimeout, checkSQL); err != nil {
 		return fmt.Errorf("ratelimit: check: %w", err)
 	}
 	return nil
@@ -113,8 +113,12 @@ func (p *Postgres) Sweep(ctx context.Context) (int64, error) {
 	return total, nil
 }
 
-func (p *Postgres) exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return p.execWithin(ctx, storeTimeout, sql, args...)
+// write runs a statement that changes a count, for a request.
+func (p *Postgres) write(ctx context.Context, sql string, args ...any) error {
+	return p.onConn(ctx, writeFloor, func(ctx context.Context, conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, sql, args...)
+		return err
+	})
 }
 
 func (p *Postgres) execWithin(ctx context.Context, limit time.Duration, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -160,15 +164,15 @@ func (b *sharedBudget) Allow(ctx context.Context, key string) (Decision, error) 
 	if b.spendsNothing() {
 		return b.refusal(), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
 	var (
 		allowed     bool
 		windowStart time.Time
 		remaining   float64
 	)
-	err := b.store.pool.QueryRow(ctx, takeSQL, StoredKey(b.scope, key), b.limit, b.window.Seconds()).
-		Scan(&allowed, &windowStart, &remaining)
+	err := b.store.onConn(ctx, writeFloor, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, takeSQL, StoredKey(b.scope, key), b.limit, b.window.Seconds()).
+			Scan(&allowed, &windowStart, &remaining)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The window is full, but a hit racing this one created it after our
 		// snapshot, so the fallback read did not see it: a refusal.
@@ -187,13 +191,13 @@ func (b *sharedBudget) Exhausted(ctx context.Context, key string) (Decision, err
 	if b.spendsNothing() {
 		return b.refusal(), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
 	var (
 		hits      int
 		remaining float64
 	)
-	err := b.store.pool.QueryRow(ctx, peekSQL, StoredKey(b.scope, key)).Scan(&hits, &remaining)
+	err := b.store.onConn(ctx, 0, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, peekSQL, StoredKey(b.scope, key)).Scan(&hits, &remaining)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Decision{Allowed: true}, nil
 	}
@@ -212,14 +216,14 @@ func (b *sharedBudget) Refund(ctx context.Context, key string, taken Decision) e
 	if taken.WindowStart.IsZero() {
 		return nil
 	}
-	if _, err := b.store.exec(ctx, refundSQL, StoredKey(b.scope, key), taken.WindowStart); err != nil {
+	if err := b.store.write(ctx, refundSQL, StoredKey(b.scope, key), taken.WindowStart); err != nil {
 		return fmt.Errorf("ratelimit: %s: refund: %w", b.scope, err)
 	}
 	return nil
 }
 
 func (b *sharedBudget) Reset(ctx context.Context, key string) error {
-	if _, err := b.store.exec(ctx, resetSQL, StoredKey(b.scope, key)); err != nil {
+	if err := b.store.write(ctx, resetSQL, StoredKey(b.scope, key)); err != nil {
 		return fmt.Errorf("ratelimit: %s: reset: %w", b.scope, err)
 	}
 	return nil

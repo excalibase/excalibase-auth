@@ -19,7 +19,7 @@ const rateLimitSweepEvery = 10 * time.Minute
 
 // rateLimitProbeEvery is how often a replica counting on its own asks the shared
 // store whether it answers again.
-const rateLimitProbeEvery = 5 * time.Second
+var rateLimitProbeEvery = 5 * time.Second
 
 // noStop is the stop for the in-process limiter, which owns nothing to close.
 func noStop() {
@@ -51,7 +51,13 @@ func newRateLimits(ctx context.Context, settings config.RateLimit, logf func(str
 	fallback := ratelimit.NewFallback(store.Budget, ratelimit.MemoryFactory(), ratelimit.FallbackHooks{
 		Probe: store.Probe,
 		Logf:  logf,
-		State: setRateLimitStoreDown,
+		State: func(down bool) {
+			if down {
+				metrics.RateLimitStoreOutages.Inc()
+			}
+			setRateLimitStoreDown(down)
+		},
+		Local: func(reason string) { metrics.RateLimitLocalDecisions.WithLabelValues(reason).Inc() },
 	})
 	setRateLimitStoreDown(false)
 	if err := store.Probe(ctx); err != nil {

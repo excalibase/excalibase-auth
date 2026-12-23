@@ -14,6 +14,7 @@ import (
 
 	"github.com/excalibase/auth/internal/domain"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/excalibase/auth/internal/store"
 )
 
@@ -77,7 +78,7 @@ func (h *AuthHandler) SignInAsGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientIP := h.clientIP(r)
-	account, err := db.CreateGuest(r.Context(), otpSenderKey(clientIP), h.guestLimits)
+	account, err := db.CreateGuest(r.Context(), ratelimit.ClientKey(clientIP), h.guestLimits)
 	switch {
 	case errors.Is(err, store.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(int(time.Hour.Seconds())))

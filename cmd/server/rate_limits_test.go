@@ -78,7 +78,7 @@ func loginAgain(t *testing.T, settings config.RateLimit, logs *logLines, n int) 
 	codes := make([]int, 0, n)
 	for range n {
 		response := httptest.NewRecorder()
-		r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/auth/o/p/login", strings.NewReader("{}")))
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/auth/o/p/login", strings.NewReader(`{"email":"a@example.com"}`)))
 		codes = append(codes, response.Code)
 	}
 	return codes
@@ -126,7 +126,7 @@ func TestNewRateLimits_AHungStoreCostsASignInLittle(t *testing.T) {
 		r.With(limits.Login).Post("/login", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		response := httptest.NewRecorder()
 		start := time.Now()
-		r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("{}")))
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"a@example.com"}`)))
 		if response.Code != http.StatusOK {
 			t.Fatalf("login with a hung store: %d", response.Code)
 		}

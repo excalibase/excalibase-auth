@@ -22,6 +22,9 @@ Give auth a DSN for that role only, delivered from a Secret (chart value `rateLi
 
 ## Semantics
 
+- A visitor is counted by IPv4 address or IPv6 /64.
+- One request waits at most about 800 ms for the store in all; a charge or clear still gets 100 ms after that. A call cut short by this, or one that found every connection of the replica's pool in use, is answered from the replica's own count without calling the store down. `auth_rate_limit_local_decisions_total{reason}` counts every such answer and `auth_rate_limit_store_outages_total` every change to counting per replica.
+
 - Fixed windows that open at a key's first hit and end at `expires_at`, judged by the database clock, so replicas with different clocks agree. One upsert per hit; the row lock serialises concurrent hits on one key, so the limit holds across replicas.
 - `Allow` spends a hit. `Exhausted` is a read-only `SELECT` of the live window (the login-failure lock checks it before the password is tried). `Refund` decrements the hit only while the window it was counted in is still live (guarded by `window_start`). `Reset` deletes the key.
 - `Retry-After` is the time to the window's end, from the database clock.

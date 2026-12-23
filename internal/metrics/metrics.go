@@ -59,6 +59,20 @@ var RateLimitStoreDown = promauto.NewGauge(prometheus.GaugeOpts{
 	Help: "1 while rate limits are counted per replica because the shared store does not answer.",
 })
 
+// RateLimitStoreOutages counts each change to counting per replica, so a store
+// that comes and goes shows even between two scrapes of the gauge.
+var RateLimitStoreOutages = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "auth_rate_limit_store_outages_total",
+	Help: "Times this replica began counting rate limits on its own.",
+})
+
+// RateLimitLocalDecisions counts limit calls answered from the replica's own
+// count; reason is store_down, pool_busy or request_time.
+var RateLimitLocalDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "auth_rate_limit_local_decisions_total",
+	Help: "Rate limit calls answered from this replica's own count, by reason.",
+}, []string{"reason"})
+
 // Handler serves the Prometheus exposition format for scraping.
 func Handler() http.Handler {
 	return promhttp.Handler()
