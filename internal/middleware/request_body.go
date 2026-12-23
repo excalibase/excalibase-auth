@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/excalibase/auth/internal/domain"
 )
@@ -22,6 +23,18 @@ const (
 var errUnreadableBody = errors.New("invalid request")
 
 type requestBodyKey struct{}
+
+// The longest credentials a sign-in may carry, well above what an account can
+// be registered with.
+const (
+	MaxEmailChars    = 320
+	MaxPasswordBytes = 1 << 10
+)
+
+// withinBounds reports whether a password sign-in's fields are of a sane length.
+func withinBounds(address, password string) bool {
+	return utf8.RuneCountInString(address) <= MaxEmailChars && len(password) <= MaxPasswordBytes
+}
 
 // signInBody is a body the sign-in limits read before its handler does.
 type signInBody interface {

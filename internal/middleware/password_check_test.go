@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,4 +134,18 @@ func TestOnlyAWrongPasswordIsCounted(t *testing.T) {
 			}()
 		}
 	}
+}
+
+// A PATCH /user body is kept while waiting, so only a small one may wait.
+func TestALargeRequestDoesNotWaitForAPlace(t *testing.T) {
+	limits := NewRateLimits(testConfig())
+	limits.checkWait = time.Minute
+	held(t, limits, "a@example.com")
+	req := httptest.NewRequest(http.MethodPatch, testLoginPath, strings.NewReader(strings.Repeat("a", maxWaitingBody+1)))
+	rr := httptest.NewRecorder()
+	start := time.Now()
+	if _, ok := limits.BeginPasswordCheck(rr, req, routeLogin, "proj", "a@example.com"); ok || time.Since(start) > time.Second {
+		t.Fatalf("admitted=%v after %s", ok, time.Since(start))
+	}
+	assertTooManyAtOnce(t, rr)
 }

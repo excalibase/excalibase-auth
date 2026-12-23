@@ -35,6 +35,8 @@ const (
 	// checkLease is how long a place is held if nothing gives it back, as when
 	// the process stops mid-check.
 	checkLease = 30 * time.Second
+	// lateWriteTimeout is what the second try at a write may take.
+	lateWriteTimeout = 2 * time.Second
 	// maxPlaces bounds the rows one Reserve reads, whatever the limit.
 	maxPlaces = 64
 
@@ -108,22 +110,45 @@ type sharedCheck struct {
 	takenAt    time.Time
 }
 
-// Wrong counts before it gives the place back; a failure that cannot be
-// counted keeps the place until its lease ends.
+// Wrong counts before it gives the place back. A count that fails is tried again
+// in the background; until then the place stays held.
 func (c *sharedCheck) Wrong(ctx context.Context) error {
 	if _, err := c.budget.Allow(ctx, c.key); err != nil {
+		go c.countLate()
 		return err
 	}
 	return c.Unknown(ctx)
 }
 
 func (c *sharedCheck) Right(ctx context.Context) error {
-	return errors.Join(c.budget.Reset(ctx, c.key), c.Unknown(ctx))
+	err := c.budget.Reset(ctx, c.key)
+	if err != nil {
+		go c.late(resetSQL, StoredKey(c.budget.scope, c.key))
+	}
+	return errors.Join(err, c.Unknown(ctx))
 }
 
 func (c *sharedCheck) Unknown(ctx context.Context) error {
 	if err := c.budget.store.write(ctx, releaseSQL, c.place, c.takenAt); err != nil {
+		go c.releaseLate()
 		return fmt.Errorf("ratelimit: %s: release: %w", c.budget.scope, err)
 	}
 	return nil
+}
+
+// countLate records a failure and only then gives the place back.
+func (c *sharedCheck) countLate() {
+	if c.late(takeSQL, StoredKey(c.budget.scope, c.key), c.budget.limit, c.budget.window.Seconds()) {
+		c.releaseLate()
+	}
+}
+
+// releaseLate gives back a place that would else be held until its lease ends.
+func (c *sharedCheck) releaseLate() { c.late(releaseSQL, c.place, c.takenAt) }
+
+// late tries a write once more, with more time and nobody waiting, and reports
+// whether the store took it.
+func (c *sharedCheck) late(sql string, args ...any) bool {
+	_, err := c.budget.store.execWithin(context.Background(), lateWriteTimeout, sql, args...)
+	return err == nil
 }

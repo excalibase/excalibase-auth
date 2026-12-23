@@ -244,6 +244,10 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
+	if len(*current) > middleware.MaxPasswordBytes {
+		httpError(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
 	var check *middleware.PasswordCheck
 	if h.limits != nil {
 		var admitted bool

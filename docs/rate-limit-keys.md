@@ -22,6 +22,8 @@ Give auth a DSN for that role only, delivered from a Secret (chart value `rateLi
 
 ## Semantics
 
+- A replica also holds an account to the failures it counted itself, until they age out. A result the store did not take is written once more in the background.
+
 - Places for password checks fall back like every limit: per replica while the store is down. A full pool never does that for a place; the sign-in asks again.
 
 - A visitor is counted by IPv4 address or IPv6 /64.

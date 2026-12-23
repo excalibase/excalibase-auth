@@ -24,6 +24,8 @@ const (
 	maxWaitingPerAccount = 32
 	maxWaitingPerCopy    = 256
 
+	maxWaitingBody = 16 << 10
+
 	tooManyAtOnce           = "Too many sign-ins for this account at the same moment. Try again in a moment."
 	tooManyAtOnceRetryAfter = 1
 )
@@ -66,14 +68,14 @@ func (room *waitingRoom) count() int {
 
 // reserve asks for a place, and while running checks hold them all waits a
 // bounded time for one.
-func (rl *RateLimits) reserve(ctx context.Context, key string) (ratelimit.Admission, error) {
+func (rl *RateLimits) reserve(ctx context.Context, key string, mayWait bool) (ratelimit.Admission, error) {
 	// A reservation that was made must be known, so the caller hanging up does
 	// not abandon the store call half way.
 	ask := func(ctx context.Context) (ratelimit.Admission, error) {
 		return rl.loginFailures.Reserve(context.WithoutCancel(ctx), key)
 	}
 	admission, err := ask(ctx)
-	if err != nil || !admission.Busy || !rl.waiting.enter(key) {
+	if err != nil || !admission.Busy || !mayWait || !rl.waiting.enter(key) {
 		return admission, err
 	}
 	defer rl.waiting.leave(key)
@@ -126,14 +128,26 @@ func (c *PasswordCheck) finish(outcome func(context.Context) error) {
 	}
 }
 
+type passwordCheckKey struct{}
+
+// PasswordChecked settles the check held for this request as soon as the
+// password was compared, so that later work holds no place. A no-op without one.
+func PasswordChecked(ctx context.Context, matched bool) {
+	if check, ok := ctx.Value(passwordCheckKey{}).(*PasswordCheck); ok {
+		check.Settle(matched)
+	}
+}
+
 // BeginPasswordCheck admits one check of a project's address, under the lock
 // sign-in uses. When it may not run it has written the refusal.
 func (rl *RateLimits) BeginPasswordCheck(w http.ResponseWriter, r *http.Request, route, projectID, address string) (*PasswordCheck, bool) {
-	return rl.beginCheck(w, r, route, ratelimit.IdentityKey(projectID, address))
+	// The caller keeps what it read of the request while it waits.
+	small := r.ContentLength >= 0 && r.ContentLength <= maxWaitingBody
+	return rl.beginCheck(w, r, route, ratelimit.IdentityKey(projectID, address), small)
 }
 
-func (rl *RateLimits) beginCheck(w http.ResponseWriter, r *http.Request, route, key string) (*PasswordCheck, bool) {
-	admission, err := rl.reserve(r.Context(), key)
+func (rl *RateLimits) beginCheck(w http.ResponseWriter, r *http.Request, route, key string, mayWait bool) (*PasswordCheck, bool) {
+	admission, err := rl.reserve(r.Context(), key, mayWait)
 	switch {
 	case err != nil:
 		refuseUncounted(w, route, err)

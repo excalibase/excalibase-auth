@@ -199,7 +199,9 @@ func (rl *RateLimits) OTP(next http.Handler) http.Handler {
 // Login throttles POST /login per client IP and locks an identity after
 // repeated failures.
 func (rl *RateLimits) Login(next http.Handler) http.Handler {
-	guarded := identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) (string, bool) { return body.Email, true })
+	guarded := identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) signIn[domain.LoginRequest] {
+		return signIn[domain.LoginRequest]{body, body.Email, body.Password, true}
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = timedRequest(r)
 		ip := rl.clientIP(r)
@@ -214,8 +216,13 @@ func (rl *RateLimits) Login(next http.Handler) http.Handler {
 // Token throttles POST /token per client IP; the password grant additionally
 // shares the /login identity lock.
 func (rl *RateLimits) Token(next http.Handler) http.Handler {
-	guarded := identityGuard(rl, next, routeToken, func(body domain.TokenRequest) (string, bool) {
-		return body.Email, body.GrantType == grantPassword
+	guarded := identityGuard(rl, next, routeToken, func(body domain.TokenRequest) signIn[domain.TokenRequest] {
+		if body.GrantType != grantPassword {
+			return signIn[domain.TokenRequest]{body: body}
+		}
+		// Only what a password sign-in needs is kept while it waits.
+		held := domain.TokenRequest{GrantType: body.GrantType, Email: body.Email, Password: body.Password}
+		return signIn[domain.TokenRequest]{held, body.Email, body.Password, true}
 	})
 	return rl.tokenBudget(guarded)
 }
@@ -306,35 +313,44 @@ func timedRequest(r *http.Request) *http.Request {
 	return r.WithContext(ratelimit.WithStoreTime(r.Context()))
 }
 
+// signIn is what a sign-in body asks for: the value its handler gets and,
+// when it checks a password, the address and password.
+type signIn[T signInBody] struct {
+	body              T
+	address, password string
+	checksPassword    bool
+}
+
 // identityGuard holds the sign-in lock of one address in one project around
-// the handler: a place is reserved before the password is checked, and the
-// handler's status settles it. identityOf names the address a body signs in as,
-// and whether it checks a password at all; such a body without an address is
-// refused, as is a body RequestBody cannot read.
-func identityGuard[T signInBody](rl *RateLimits, next http.Handler, route string, identityOf func(T) (string, bool)) http.Handler {
+// the handler: a place is reserved before the password is checked and settled
+// by PasswordChecked, or else by the handler's status. A password sign-in
+// without an address or with oversized credentials is refused, as is a body
+// RequestBody cannot read.
+func identityGuard[T signInBody](rl *RateLimits, next http.Handler, route string, read func(T) signIn[T]) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := RequestBody[T](r)
 		if err != nil {
 			refuseUnreadableBody(w)
 			return
 		}
-		r = withRequestBody(r, body)
-		address, checksPassword := identityOf(body)
-		if !checksPassword {
+		asked := read(body)
+		r = withRequestBody(r, asked.body)
+		if !asked.checksPassword {
 			next.ServeHTTP(w, r)
 			return
 		}
-		key := ratelimit.IdentityKey(chi.URLParam(r, projectIDParam), address)
-		if key == "" {
+		key := ratelimit.IdentityKey(chi.URLParam(r, projectIDParam), asked.address)
+		if key == "" || !withinBounds(asked.address, asked.password) {
 			refuseUnreadableBody(w)
 			return
 		}
-		check, ok := rl.beginCheck(w, r, route, key)
+		check, ok := rl.beginCheck(w, r, route, key, true)
 		if !ok {
 			return
 		}
 		// Whatever ends the handler, the place is given back.
 		defer check.Close()
+		r = r.WithContext(context.WithValue(r.Context(), passwordCheckKey{}, check))
 		ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
 		switch status := ww.Status(); {
