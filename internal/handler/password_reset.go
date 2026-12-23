@@ -66,7 +66,7 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	// Counted before the lookup so throttling behaves identically for addresses
 	// that exist and addresses that don't.
 	addressKey := token.Hash(projectID + "|address|" + req.Email)
-	ipKey := token.Hash(projectID + "|ip|" + ratelimit.ClientIP(r, h.trustedProxies))
+	ipKey := token.Hash(projectID + "|ip|" + ratelimit.ClientKey(ratelimit.ClientIP(r, h.trustedProxies)))
 	if !h.forgotThrottle.Allow(addressKey) || !h.forgotThrottle.Allow(ipKey) {
 		httpError(w, errTooManyRequests.Error(), 429)
 		return

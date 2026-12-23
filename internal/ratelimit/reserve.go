@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Check is one password check Reserve admitted. It holds a place until one of
@@ -85,10 +86,11 @@ func (b *sharedBudget) Reserve(ctx context.Context, key string) (Admission, erro
 	batch.Queue(reserveSQL, failures, places, b.limit, checkLease.Seconds()).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&failed, &remaining, &place, &takenAt)
 	})
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
 	// Closing runs the batch as one transaction, which the lock lasts for.
-	if err := b.store.pool.SendBatch(ctx, batch).Close(); err != nil {
+	err := b.store.onConn(ctx, writeFloor, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.SendBatch(ctx, batch).Close()
+	})
+	if err != nil {
 		return Admission{}, fmt.Errorf("ratelimit: %s: reserve: %w", b.scope, err)
 	}
 	switch {
@@ -120,7 +122,7 @@ func (c *sharedCheck) Right(ctx context.Context) error {
 }
 
 func (c *sharedCheck) Unknown(ctx context.Context) error {
-	if _, err := c.budget.store.exec(ctx, releaseSQL, c.place, c.takenAt); err != nil {
+	if err := c.budget.store.write(ctx, releaseSQL, c.place, c.takenAt); err != nil {
 		return fmt.Errorf("ratelimit: %s: release: %w", c.budget.scope, err)
 	}
 	return nil

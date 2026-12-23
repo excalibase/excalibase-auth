@@ -16,6 +16,7 @@ import (
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/oauth"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
@@ -301,7 +302,7 @@ func (h *AuthHandler) StartAddressLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg.Template = linkTemplates[msg.Template]
-	otp.LinkUserID, otp.Mailed, otp.IP = claims.UserID, true, otpSenderKey(h.clientIP(r))
+	otp.LinkUserID, otp.Mailed, otp.IP = claims.UserID, true, ratelimit.ClientKey(h.clientIP(r))
 	h.saveAndMail(w, r, db, projectID, otp, msg)
 }
 

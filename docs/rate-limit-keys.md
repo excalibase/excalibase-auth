@@ -22,12 +22,17 @@ Give auth a DSN for that role only, delivered from a Secret (chart value `rateLi
 
 ## Semantics
 
+- Places for password checks fall back like every limit: per replica while the store is down. A full pool never does that for a place; the sign-in asks again.
+
+- A visitor is counted by IPv4 address or IPv6 /64.
+- One request waits at most about 800 ms for the store in all; a charge or clear still gets 100 ms after that. A call cut short by this, or one that found every connection of the replica's pool in use, is answered from the replica's own count without calling the store down. `auth_rate_limit_local_decisions_total{reason}` counts every such answer and `auth_rate_limit_store_outages_total` every change to counting per replica.
+
 - Fixed windows that open at a key's first hit and end at `expires_at`, judged by the database clock, so replicas with different clocks agree. One upsert per hit; the row lock serialises concurrent hits on one key, so the limit holds across replicas.
 - `Allow` spends a hit. `Exhausted` is a read-only `SELECT` of the live window (the login-failure lock checks it before the password is tried). `Refund` decrements the hit only while the window it was counted in is still live (guarded by `window_start`). `Reset` deletes the key.
 - `Retry-After` is the time to the window's end, from the database clock.
-- Fail closed: if the store errors or times out (2 s per statement), the request is refused with `503`, `Retry-After: 5` and `{"error":"rate_limit_unavailable"}`. The lock check refuses the same way, including the current-password check on `PATCH /user`; `AllowSignup` refuses. The log line names the route and the kind of failure (`sqlstate <code>`, `timeout`, `unreachable`), never the DSN or driver message. A failed start check is logged and does not stop auth, since JWKS and health checks do not depend on it.
+- A request waits at most 500 ms for the store. When a statement errors or times out, the replica counts on its own in memory, at once and for every limit, instead of refusing: sign-ins keep working. It probes the store every 5 s (a counted hit on the key `auth.probe`) and goes back by itself.
 
-**Outage behaviour:** with `RATE_LIMIT_DATABASE_URL` set, an outage of the shared store makes every credential endpoint answer `503` (refresh, the OAuth callback and MFA included), while pods stay ready because readiness does not depend on the store. Without the DSN there is no such dependency, at the cost of per-replica limits.
+**Outage behaviour:** while the store is down each replica holds each limit alone, so N replicas allow up to N times a limit until it answers again. A replica remembers the hits it saw itself before the outage; hits counted during the outage are not written to the store afterwards. Each change logs one line (`auth.rate_limit.store_down cause=...`, `auth.rate_limit.store_recovered after=...`; never the DSN) and sets the gauge `auth_rate_limit_store_down` (1 while counting alone): alert on it.
 - Ended windows are deleted every 10 minutes by each replica, in batches of 1000. When the table is in the platform database, the platform leader sweeps it as well.
 
 ## Key naming (platform, auth, engine)

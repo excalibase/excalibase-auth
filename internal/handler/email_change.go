@@ -13,6 +13,7 @@ import (
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/oauth"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/token"
 )
@@ -61,7 +62,7 @@ func (h *AuthHandler) requestEmailChange(w http.ResponseWriter, r *http.Request,
 			writeSessionFailure(w, err)
 			return false
 		}
-		change.GuestClient = otpSenderKey(h.clientIP(r))
+		change.GuestClient = ratelimit.ClientKey(h.clientIP(r))
 	}
 	mail, err := db.SaveEmailChange(r.Context(), change, h.emailChangeLimits)
 	if errors.Is(err, store.ErrRateLimited) {
