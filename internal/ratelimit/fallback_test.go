@@ -84,6 +84,33 @@ func (b switchableBudget) Refund(ctx context.Context, key string, taken Decision
 	return b.in.Refund(ctx, key, taken)
 }
 
+func (b switchableBudget) Reserve(ctx context.Context, key string) (Admission, error) {
+	if err := b.fail(); err != nil {
+		return Admission{}, err
+	}
+	admission, err := b.in.Reserve(ctx, key)
+	if admission.Check != nil {
+		admission.Check = switchableCheck{b, admission.Check}
+	}
+	return admission, err
+}
+
+type switchableCheck struct {
+	budget switchableBudget
+	in     Check
+}
+
+func (c switchableCheck) settle(ctx context.Context, outcome func(context.Context) error) error {
+	if err := c.budget.fail(); err != nil {
+		return err
+	}
+	return outcome(ctx)
+}
+
+func (c switchableCheck) Wrong(ctx context.Context) error   { return c.settle(ctx, c.in.Wrong) }
+func (c switchableCheck) Right(ctx context.Context) error   { return c.settle(ctx, c.in.Right) }
+func (c switchableCheck) Unknown(ctx context.Context) error { return c.settle(ctx, c.in.Unknown) }
+
 func (b switchableBudget) Reset(ctx context.Context, key string) error {
 	if err := b.fail(); err != nil {
 		return err
@@ -249,5 +276,73 @@ func TestSharedBudgetGivesUpOnAHungStoreQuickly(t *testing.T) {
 	_, err = NewPostgres(pool).Budget("auth.login_ip", 5, time.Minute).Allow(context.Background(), "k")
 	if waited := time.Since(start); err == nil || waited > time.Second {
 		t.Fatalf("waited %s for a hung store, err %v", waited, err)
+	}
+}
+
+func place(t *testing.T, b Budget) Admission {
+	t.Helper()
+	admission, err := b.Reserve(context.Background(), "k")
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	return admission
+}
+
+func TestFallbackCountsFailuresForTheReplicaToo(t *testing.T) {
+	store := newSwitchableStore()
+	r := newReplica(store, 2)
+	for range 2 {
+		if err := place(t, r.budget).Check.Wrong(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.down.Store(true)
+	if got := place(t, r.budget); got.Check != nil || got.Busy {
+		t.Fatalf("the outage gave the account a fresh budget: %+v", got)
+	}
+}
+
+func TestFallbackForgetsTheReplicasFailuresAfterASignIn(t *testing.T) {
+	store := newSwitchableStore()
+	r := newReplica(store, 2)
+	ctx := context.Background()
+	if err := place(t, r.budget).Check.Wrong(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := place(t, r.budget).Check.Right(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store.down.Store(true)
+	for range 2 {
+		if place(t, r.budget).Check == nil {
+			t.Fatal("failures from before a sign-in are still held")
+		}
+	}
+}
+
+func TestFallbackTakesPlacesInMemoryDuringAnOutage(t *testing.T) {
+	store := newSwitchableStore()
+	r := newReplica(store, 1)
+	store.down.Store(true)
+	first := place(t, r.budget)
+	if first.Check == nil || len(*r.states) != 1 {
+		t.Fatalf("the first ask of an outage: %+v, states %v", first, *r.states)
+	}
+	if second := place(t, r.budget); second.Check != nil || !second.Busy {
+		t.Fatalf("second: %+v", second)
+	}
+}
+
+// A check admitted before the outage settles without an error and is counted.
+func TestFallbackSettlesACheckTheStoreWentAwayUnder(t *testing.T) {
+	store := newSwitchableStore()
+	r := newReplica(store, 1)
+	check := place(t, r.budget).Check
+	store.down.Store(true)
+	if err := check.Wrong(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := place(t, r.budget); got.Check != nil || got.Busy {
+		t.Fatalf("not counted: %+v", got)
 	}
 }

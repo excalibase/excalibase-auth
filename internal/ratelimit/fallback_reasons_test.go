@@ -17,6 +17,9 @@ func (b refusingBudget) Exhausted(context.Context, string) (Decision, error) {
 }
 func (b refusingBudget) Refund(context.Context, string, Decision) error { return b.err }
 func (b refusingBudget) Reset(context.Context, string) error            { return b.err }
+func (b refusingBudget) Reserve(context.Context, string) (Admission, error) {
+	return Admission{}, b.err
+}
 
 func fallbackOver(err error, states *[]bool, reasons *[]string) Budget {
 	shared := func(string, int, time.Duration) Budget { return refusingBudget{err} }
@@ -55,5 +58,17 @@ func TestFallbackAnswersAPeekThatMeetsTheOutage(t *testing.T) {
 	}
 	if !slices.Equal(states, []bool{true}) || !slices.Equal(reasons, []string{ReasonStoreDown}) {
 		t.Fatalf("states %v reasons %v", states, reasons)
+	}
+}
+
+// A full pool says nothing about who holds the places: asking again is safe,
+// counting alone is not.
+func TestFallbackAsksAgainForAPlaceWhenThePoolIsBusy(t *testing.T) {
+	var states []bool
+	var reasons []string
+	budget := fallbackOver(fmt.Errorf("wrapped: %w", ErrStoreBusy), &states, &reasons)
+	admission, err := budget.Reserve(context.Background(), "k")
+	if err != nil || admission.Check != nil || !admission.Busy || len(states) != 0 || len(reasons) != 0 {
+		t.Fatalf("%+v, %v, states %v, reasons %v", admission, err, states, reasons)
 	}
 }

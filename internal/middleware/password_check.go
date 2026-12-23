@@ -69,10 +69,10 @@ func (room *waitingRoom) count() int {
 func (rl *RateLimits) reserve(ctx context.Context, key string) (ratelimit.Admission, error) {
 	// A reservation that was made must be known, so the caller hanging up does
 	// not abandon the store call half way.
-	ask := func() (ratelimit.Admission, error) {
+	ask := func(ctx context.Context) (ratelimit.Admission, error) {
 		return rl.loginFailures.Reserve(context.WithoutCancel(ctx), key)
 	}
-	admission, err := ask()
+	admission, err := ask(ctx)
 	if err != nil || !admission.Busy || !rl.waiting.enter(key) {
 		return admission, err
 	}
@@ -86,7 +86,9 @@ func (rl *RateLimits) reserve(ctx context.Context, key string) (ratelimit.Admiss
 		case <-deadline.C:
 			return admission, nil
 		case <-time.After(pause + rand.N(pause)):
-			admission, err = ask()
+			// The wait has its own bound; it must not use up the
+			// request's allowance for the store.
+			admission, err = ask(ratelimit.WithStoreTime(ctx))
 		}
 	}
 	return admission, err
@@ -119,7 +121,7 @@ func (c *PasswordCheck) finish(outcome func(context.Context) error) {
 		return
 	}
 	c.settled = true
-	if err := outcome(c.ctx); err != nil {
+	if err := outcome(ratelimit.WithStoreTime(c.ctx)); err != nil {
 		logStoreFailure(c.route, err)
 	}
 }

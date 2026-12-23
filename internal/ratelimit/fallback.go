@@ -177,3 +177,63 @@ func (b *fallbackBudget) Reset(ctx context.Context, key string) error {
 	}
 	return nil
 }
+
+// Reserve takes a place in the shared store, or in this replica's memory while
+// the store does not answer.
+func (b *fallbackBudget) Reserve(ctx context.Context, key string) (Admission, error) {
+	if b.of.down.Load() {
+		b.of.answeredLocally(ReasonStoreDown)
+		return b.local.Reserve(ctx, key)
+	}
+	admission, err := b.shared.Reserve(ctx, key)
+	// The places are in the store, which is up: with no connection free, ask
+	// again rather than hand out places of this replica's own.
+	if errors.Is(err, ErrStoreBusy) && ctx.Err() == nil {
+		return Admission{Busy: true}, nil
+	}
+	if err != nil {
+		if !b.of.fail(ctx, err) {
+			return Admission{}, err
+		}
+		return b.local.Reserve(ctx, key)
+	}
+	if admission.Check != nil {
+		admission.Check = fallbackCheck{of: b, key: key, shared: admission.Check}
+	}
+	return admission, nil
+}
+
+// fallbackCheck settles in the shared store and keeps this replica's own count
+// in step, so an outage does not start from a fresh budget.
+type fallbackCheck struct {
+	of     *fallbackBudget
+	key    string
+	shared Check
+}
+
+func (c fallbackCheck) Wrong(ctx context.Context) error {
+	if _, err := c.of.local.Allow(ctx, c.key); err != nil {
+		return err
+	}
+	return c.stored(ctx, c.shared.Wrong(ctx))
+}
+
+func (c fallbackCheck) Right(ctx context.Context) error {
+	if err := c.of.local.Reset(ctx, c.key); err != nil {
+		return err
+	}
+	return c.stored(ctx, c.shared.Right(ctx))
+}
+
+func (c fallbackCheck) Unknown(ctx context.Context) error {
+	return c.stored(ctx, c.shared.Unknown(ctx))
+}
+
+// stored is the outcome of telling the shared store; the replica's own count
+// already has it when the store cannot take it.
+func (c fallbackCheck) stored(ctx context.Context, err error) error {
+	if err != nil && !c.of.of.fail(ctx, err) {
+		return err
+	}
+	return nil
+}

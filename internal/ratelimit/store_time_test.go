@@ -27,7 +27,8 @@ func TestIntegration_ABusyPoolIsNotAStoreOutage(t *testing.T) {
 	_, allowErr := budget.Allow(context.Background(), clientIP)
 	_, peekErr := budget.Exhausted(context.Background(), clientIP)
 	resetErr := budget.Reset(context.Background(), clientIP)
-	for name, got := range map[string]error{"allow": allowErr, "exhausted": peekErr, "reset": resetErr} {
+	_, reserveErr := budget.Reserve(context.Background(), clientIP)
+	for name, got := range map[string]error{"allow": allowErr, "exhausted": peekErr, "reset": resetErr, "reserve": reserveErr} {
 		if !errors.Is(got, ratelimit.ErrStoreBusy) {
 			t.Errorf("%s: %v, want ErrStoreBusy", name, got)
 		}

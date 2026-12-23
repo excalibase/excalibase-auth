@@ -36,10 +36,13 @@ func WithStoreTime(ctx context.Context) context.Context {
 	return context.WithValue(ctx, storeTimeKey{}, left)
 }
 
-// HasStoreTime reports whether ctx carries a request's allowance.
-func HasStoreTime(ctx context.Context) bool {
-	_, ok := ctx.Value(storeTimeKey{}).(*atomic.Int64)
-	return ok
+// StoreTime identifies the allowance ctx carries, nil if it has none.
+func StoreTime(ctx context.Context) any {
+	left, ok := ctx.Value(storeTimeKey{}).(*atomic.Int64)
+	if !ok {
+		return nil
+	}
+	return left
 }
 
 // timed runs step under the store's limit, or what is left of the request's
