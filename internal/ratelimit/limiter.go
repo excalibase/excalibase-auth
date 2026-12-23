@@ -98,6 +98,13 @@ func (l *Limiter) Exhausted(key string) Decision {
 	return Decision{Allowed: true}
 }
 
+// Available is how many whole tokens key holds, without consuming any.
+func (l *Limiter) Available(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return int(l.refill(key).tokens)
+}
+
 // Refund gives back one token consumed by Allow for work that never ran (the
 // request was refused for load). It never raises a key above its limit and
 // never creates one.

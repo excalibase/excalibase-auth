@@ -244,24 +244,22 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
+	var check *middleware.PasswordCheck
 	if h.limits != nil {
-		locked, err := h.limits.PasswordLockedOut(r.Context(), projectKey(r), account.Email)
-		if err != nil {
-			middleware.RefuseUncounted(w, routePatchUser, err)
+		var admitted bool
+		check, admitted = h.limits.BeginPasswordCheck(w, r, routePatchUser, projectKey(r), account.Email)
+		if !admitted {
 			return false
 		}
-		if locked {
-			httpError(w, codeRateLimited, http.StatusTooManyRequests)
-			return false
-		}
+		defer check.Close()
 	}
 	matched, err := h.checkPassword(r.Context(), *current, account.PasswordHash)
 	if err != nil {
 		writeHashFailure(w, r, err)
 		return false
 	}
-	if h.limits != nil {
-		h.limits.RecordPasswordCheck(r.Context(), projectKey(r), account.Email, matched)
+	if check != nil {
+		check.Settle(matched)
 	}
 	if !matched {
 		httpError(w, codeReauthRequired, http.StatusForbidden)

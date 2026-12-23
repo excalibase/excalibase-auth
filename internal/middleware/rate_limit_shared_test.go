@@ -82,11 +82,6 @@ func TestSharedRateLimits_EveryRouteFailsClosedWhenTheStoreIsDown(t *testing.T) 
 	if limits.AllowSignup(ctx, "proj") {
 		t.Fatal("AllowSignup allowed a sign-up it could not count")
 	}
-	if _, err := limits.PasswordLockedOut(ctx, "proj", "alice@example.com"); err == nil {
-		t.Fatal("PasswordLockedOut hid a lock it could not read")
-	}
-	limits.RecordPasswordCheck(ctx, "proj", "alice@example.com", false)
-	limits.RecordPasswordCheck(ctx, "proj", "alice@example.com", true)
 }
 
 // failing is a budget whose store always errors.
@@ -104,6 +99,9 @@ func (failing) Exhausted(context.Context, string) (ratelimit.Decision, error) {
 
 func (failing) Refund(context.Context, string, ratelimit.Decision) error { return errStoreDown }
 func (failing) Reset(context.Context, string) error                      { return errStoreDown }
+func (failing) Reserve(context.Context, string) (ratelimit.Admission, error) {
+	return ratelimit.Admission{}, errStoreDown
+}
 
 // failingScope keeps every budget in memory except scope, which errors.
 func failingScope(scope string) ratelimit.Factory {
@@ -116,9 +114,8 @@ func failingScope(scope string) ratelimit.Factory {
 	}
 }
 
-// The identity lock is a read-only peek; a peek that cannot be answered must
-// lock, or a store outage would switch the brute-force lock off.
-func TestSharedRateLimits_IdentityLockPeekFailsClosed(t *testing.T) {
+// A place on the identity lock that cannot be reserved must be refused, or a store outage would switch the brute-force lock off.
+func TestSharedRateLimits_IdentityLockFailsClosed(t *testing.T) {
 	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeLoginFailures))
 	passwordGrant := `{"grant_type":"password","email":"alice@example.com","password":"x"}`
 	for path, body := range map[string]string{testLoginPath: loginBody, testTokenPath: passwordGrant} {
@@ -126,8 +123,10 @@ func TestSharedRateLimits_IdentityLockPeekFailsClosed(t *testing.T) {
 		rr := post(reachedRouter(limits, &reached), path, "203.0.113.1", body)
 		assertStoreRefusal(t, path, rr, reached)
 	}
-	if _, err := limits.PasswordLockedOut(context.Background(), "proj", "alice@example.com"); err == nil {
-		t.Fatal("PasswordLockedOut hid a store error")
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, "/user", nil)
+	if _, ok := limits.BeginPasswordCheck(rr, req, routeLogin, "proj", "alice@example.com"); ok || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a place that could not be reserved: admitted=%v status=%d", ok, rr.Code)
 	}
 }
 
@@ -187,6 +186,26 @@ func (b ctxBound) Allow(ctx context.Context, key string) (ratelimit.Decision, er
 		return ratelimit.Decision{}, err
 	}
 	return b.Budget.Allow(ctx, key)
+}
+
+func (b ctxBound) Reserve(ctx context.Context, key string) (ratelimit.Admission, error) {
+	if err := ctx.Err(); err != nil {
+		return ratelimit.Admission{}, err
+	}
+	admission, err := b.Budget.Reserve(ctx, key)
+	if admission.Check != nil {
+		admission.Check = ctxBoundCheck{admission.Check}
+	}
+	return admission, err
+}
+
+type ctxBoundCheck struct{ ratelimit.Check }
+
+func (c ctxBoundCheck) Wrong(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.Check.Wrong(ctx)
 }
 
 // A client that hangs up before its failed login is answered must still be

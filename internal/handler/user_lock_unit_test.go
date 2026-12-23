@@ -33,6 +33,9 @@ func (downBudget) Exhausted(context.Context, string) (ratelimit.Decision, error)
 
 func (downBudget) Refund(context.Context, string, ratelimit.Decision) error { return errLockStoreDown }
 func (downBudget) Reset(context.Context, string) error                      { return errLockStoreDown }
+func (downBudget) Reserve(context.Context, string) (ratelimit.Admission, error) {
+	return ratelimit.Admission{}, errLockStoreDown
+}
 
 // A sign-in lock the store cannot read refuses the password check the way
 // the limiter does: 503 with Retry-After, not a 429 that blames the client.

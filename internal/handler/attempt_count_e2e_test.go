@@ -134,9 +134,16 @@ func newCountingFixture(t *testing.T) (*otpFixture, *countingHasher) {
 
 func (fx *otpFixture) send(t *testing.T, method, path, bearer, body string) int {
 	t.Helper()
-	req, err := http.NewRequest(method, fx.srv.URL+path, strings.NewReader(body))
+	return fx.sendTo(t, fx.srv.URL, method, path, bearer, body)
+}
+
+// sendTo is send against one server copy; safe from many goroutines.
+func (fx *otpFixture) sendTo(t *testing.T, base, method, path, bearer, body string) int {
+	t.Helper()
+	req, err := http.NewRequest(method, base+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return 0
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
@@ -144,7 +151,8 @@ func (fx *otpFixture) send(t *testing.T, method, path, bearer, body string) int 
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return 0
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
