@@ -27,6 +27,7 @@ import (
 	"github.com/excalibase/auth/internal/throttle"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 )
 
 // Shared sentinel errors so HTTP handlers and the unified /token dispatch
@@ -205,6 +206,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 	// customer backend verifies end-user tokens offline (EXC-600).
 	r.Get("/.well-known/jwks.json", h.JWKS)
 	r.Route("/{orgSlug}/{projectId}", func(r chi.Router) {
+		r.Use(chimw.RequestSize(middleware.MaxCredentialBody))
 		if h.projectIDs != nil {
 			r.Use(middleware.ResolveProject(h.projectIDs, h.admitLookup))
 		}
