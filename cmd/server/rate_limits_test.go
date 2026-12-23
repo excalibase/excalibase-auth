@@ -42,7 +42,7 @@ func limitedLogin(t *testing.T, settings config.RateLimit, logs *logLines) int {
 		w.WriteHeader(http.StatusOK)
 	})
 	response := httptest.NewRecorder()
-	r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/auth/o/p/login", strings.NewReader("{}")))
+	r.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/auth/o/p/login", strings.NewReader(`{"email":"a@example.com"}`)))
 	return response.Code
 }
 

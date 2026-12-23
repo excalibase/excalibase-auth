@@ -27,6 +27,7 @@ import (
 	"github.com/excalibase/auth/internal/throttle"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 )
 
 // Shared sentinel errors so HTTP handlers and the unified /token dispatch
@@ -205,6 +206,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 	// customer backend verifies end-user tokens offline (EXC-600).
 	r.Get("/.well-known/jwks.json", h.JWKS)
 	r.Route("/{orgSlug}/{projectId}", func(r chi.Router) {
+		r.Use(chimw.RequestSize(middleware.MaxCredentialBody))
 		if h.projectIDs != nil {
 			r.Use(middleware.ResolveProject(h.projectIDs, h.admitLookup))
 		}
@@ -234,7 +236,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 			r.With(h.gate()).Post("/reset-password", h.ResetPassword)
 			// OAuth2-shaped unified endpoint. Legacy routes above still work and
 			// share the same exchange helpers — no HTTP re-dispatch.
-			r.With(h.limited(rateLimitToken)).Post("/token", h.Token)
+			r.With(h.limited(rateLimitSignIn)).Post("/token", h.Token)
 			// Provider sign-in (EXC-662); a project without providers answers 404.
 			r.With(h.limited(rateLimitToken)).Get("/authorize", h.Authorize)
 			r.With(h.limited(rateLimitToken)).Get("/callback/{provider}", h.Callback)
@@ -283,7 +285,8 @@ var (
 	rateLimitRegister rateLimitRoute = (*middleware.RateLimits).Register
 	rateLimitGuest    rateLimitRoute = (*middleware.RateLimits).Guest
 	rateLimitLogin    rateLimitRoute = (*middleware.RateLimits).Login
-	rateLimitToken    rateLimitRoute = (*middleware.RateLimits).Token
+	rateLimitSignIn   rateLimitRoute = (*middleware.RateLimits).Token
+	rateLimitToken    rateLimitRoute = (*middleware.RateLimits).TokenPerIP
 	rateLimitOTP      rateLimitRoute = (*middleware.RateLimits).OTP
 )
 
@@ -473,8 +476,8 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	projectID := projectKey(r)
 	tenantID, _ := middleware.TenantIDFromContext(r.Context())
 	orgSlug, _ := middleware.OrgSlugFromContext(r.Context())
-	var req domain.LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := middleware.RequestBody[domain.LoginRequest](r)
+	if err != nil {
 		httpError(w, "invalid request", 400)
 		return
 	}
@@ -1035,8 +1038,8 @@ func (h *AuthHandler) generateAPIKeyAuthResponse(r *http.Request, projectID stri
 // plus the new api_key flow.
 func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	projectID := projectKey(r)
-	var req domain.TokenRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := middleware.RequestBody[domain.TokenRequest](r)
+	if err != nil {
 		httpError(w, "invalid request", 400)
 		return
 	}
@@ -1044,7 +1047,6 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	var (
 		resp *domain.AuthResponse
 		code int
-		err  error
 	)
 	switch req.GrantType {
 	case "password":

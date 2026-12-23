@@ -155,18 +155,23 @@ func TestClientIP_ReadsEveryForwardedForLine(t *testing.T) {
 }
 
 func TestIdentityKey(t *testing.T) {
-	a := IdentityKey("Alice@Example.com")
-	b := IdentityKey("  alice@example.com ")
-	if a != b {
-		t.Error("identity key must be case- and whitespace-insensitive")
-	}
-	if a == "alice@example.com" || len(a) != 64 {
+	a := IdentityKey("proj-a", "alice@example.com")
+	if len(a) != 64 {
 		t.Errorf("identity key must be a hex digest, got %q", a)
 	}
-	if IdentityKey("bob@example.com") == a {
-		t.Error("different identities must hash differently")
+	for name, other := range map[string]string{
+		"another project":  IdentityKey("proj-b", "alice@example.com"),
+		"another address":  IdentityKey("proj-a", "bob@example.com"),
+		"another spelling": IdentityKey("proj-a", "Alice@example.com"),
+		"a moved boundary": IdentityKey("proj-", "aalice@example.com"),
+	} {
+		if other == a {
+			t.Errorf("%s must have its own key", name)
+		}
 	}
-	if IdentityKey("") != "" {
-		t.Error("empty identity must yield empty key")
+	for _, blank := range []string{"", "   "} {
+		if IdentityKey("proj-a", blank) != "" {
+			t.Errorf("address %q must yield an empty key", blank)
+		}
 	}
 }

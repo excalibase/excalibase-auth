@@ -311,7 +311,7 @@ All configuration is via environment variables:
 | `RATE_LIMIT_LOGIN_PER_IP` | `10` | `/login` requests per client IP per window |
 | `RATE_LIMIT_TOKEN_PER_IP` | `30` | `/token` (and legacy `/refresh`) requests per client IP per window |
 | `RATE_LIMIT_REGISTER_PER_PROJECT` | `60` | `/register` requests per project per window, across all IPs |
-| `RATE_LIMIT_LOGIN_FAILURES` | `5` | Failed logins per identity before the identity is locked |
+| `RATE_LIMIT_LOGIN_FAILURES` | `5` | Failed logins per project and email before that sign-in is locked |
 | `RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS` | `900` | Window over which login failures are counted |
 | `RATE_LIMIT_OTP_PER_IP` | `5` | `/otp` requests per client IP per window (the per-address and per-project budgets live in the project database) |
 | `RATE_LIMIT_DATABASE_URL` / `_FILE` | — | Postgres with the platform's `shared_rate_limits` table, so every replica spends one budget; unset counts per replica (see `docs/rate-limit-keys.md`) |
@@ -359,7 +359,9 @@ Windows), or the custom scheme an Electron app registers. `null` (Electron
 |-------|-----|---------|
 | Per client IP | resolved address | 5/min register, 10/min login, 30/min token+refresh |
 | Per project | `{projectId}` from the URL | 60/min register |
-| Per identity | SHA-256 of the lower-cased email (never logged or stored in clear) | 5 failed logins per 15 min, on `/login` and `/token` with `grant_type=password`; a successful login clears the counter |
+| Per identity | SHA-256 of the project id and email (never logged or stored in clear) | 5 failed logins per 15 min, on `/login` and `/token` with `grant_type=password`; a successful login clears the counter |
+
+`/login` and `/token` take one JSON object of at most 1 MiB. Anything else, or a password sign-in without an email, is answered `400` before any password is checked.
 
 A throttled request gets `429` with a `Retry-After` header and the body:
 

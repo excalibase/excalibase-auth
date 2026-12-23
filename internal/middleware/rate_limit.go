@@ -1,10 +1,8 @@
 package middleware
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"math"
 	"net"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/excalibase/auth/internal/config"
+	"github.com/excalibase/auth/internal/domain"
 	"github.com/excalibase/auth/internal/metrics"
 	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/go-chi/chi/v5"
@@ -37,12 +36,6 @@ const (
 	// count: the limit is unknown, so the request is not let through.
 	errRateLimitUnavailable = "rate_limit_unavailable"
 	storeRetryAfterSeconds  = 5
-
-	// maxIdentityBodyBytes bounds how much of the request body the identity
-	// guard buffers. Login/register payloads are a few hundred bytes; a body
-	// beyond this is truncated for the downstream handler, which then fails
-	// JSON decoding with the usual 400.
-	maxIdentityBodyBytes = 1 << 20
 )
 
 // RateLimitConfig is the middleware's view of the limits. Per-IP and
@@ -200,7 +193,7 @@ func (rl *RateLimits) OTP(next http.Handler) http.Handler {
 // Login throttles POST /login per client IP and locks an identity after
 // repeated failures.
 func (rl *RateLimits) Login(next http.Handler) http.Handler {
-	guarded := rl.identityGuard(next, routeLogin, func(c credentials) string { return c.Email })
+	guarded := identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) (string, bool) { return body.Email, true })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := rl.clientIP(r)
 		hit, ok := admit(w, r, routeLogin, rl.loginIP, ip)
@@ -214,12 +207,20 @@ func (rl *RateLimits) Login(next http.Handler) http.Handler {
 // Token throttles POST /token per client IP; the password grant additionally
 // shares the /login identity lock.
 func (rl *RateLimits) Token(next http.Handler) http.Handler {
-	guarded := rl.identityGuard(next, routeToken, func(c credentials) string {
-		if c.GrantType != grantPassword {
-			return ""
-		}
-		return c.Email
+	guarded := identityGuard(rl, next, routeToken, func(body domain.TokenRequest) (string, bool) {
+		return body.Email, body.GrantType == grantPassword
 	})
+	return rl.tokenBudget(guarded)
+}
+
+// TokenPerIP draws a request from the /token per-IP budget and nothing else,
+// for the routes that share it but take no sign-in body.
+func (rl *RateLimits) TokenPerIP(next http.Handler) http.Handler {
+	return rl.tokenBudget(next)
+}
+
+// tokenBudget spends the /token per-IP budget around guarded.
+func (rl *RateLimits) tokenBudget(guarded http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := rl.clientIP(r)
 		hit, ok := admit(w, r, routeToken, rl.tokenIP, ip)
@@ -230,11 +231,11 @@ func (rl *RateLimits) Token(next http.Handler) http.Handler {
 	})
 }
 
-// PasswordLockedOut is whether an address used up its failed password checks;
-// a password checked on another route shares the sign-in lock. A lock it
+// PasswordLockedOut is whether a project's address used up its failed password
+// checks; a password checked on another route shares the sign-in lock. A lock it
 // cannot read is an error, which callers must refuse (see RefuseUncounted).
-func (rl *RateLimits) PasswordLockedOut(ctx context.Context, address string) (bool, error) {
-	decision, err := rl.loginFailures.Exhausted(ctx, ratelimit.IdentityKey(address))
+func (rl *RateLimits) PasswordLockedOut(ctx context.Context, projectID, address string) (bool, error) {
+	decision, err := rl.loginFailures.Exhausted(ctx, ratelimit.IdentityKey(projectID, address))
 	if err != nil {
 		return false, err
 	}
@@ -247,9 +248,9 @@ func RefuseUncounted(w http.ResponseWriter, route string, err error) {
 	refuseUncounted(w, route, err)
 }
 
-// RecordPasswordCheck charges a failed check to the address or clears its count.
-func (rl *RateLimits) RecordPasswordCheck(ctx context.Context, address string, matched bool) {
-	rl.recordOutcome(ctx, routeLogin, ratelimit.IdentityKey(address), matched)
+// RecordPasswordCheck charges a failed check to a project's address or clears its count.
+func (rl *RateLimits) RecordPasswordCheck(ctx context.Context, projectID, address string, matched bool) {
+	rl.recordOutcome(ctx, routeLogin, ratelimit.IdentityKey(projectID, address), matched)
 }
 
 // recordOutcome charges a failure to the identity lock or clears it. The
@@ -330,22 +331,29 @@ func (rl *RateLimits) clientIP(r *http.Request) string {
 	return ratelimit.ClientIP(r, rl.trusted)
 }
 
-// credentials is the subset of the login/token body needed to derive the
-// identity key. The raw value is hashed immediately and never logged.
-type credentials struct {
-	Email     string `json:"email"`
-	GrantType string `json:"grant_type"`
-}
-
-// identityGuard implements "check before, charge after": a locked identity
-// is rejected without touching the database; otherwise the handler runs and
-// its status decides whether to record a failure (401/403) or clear the
-// counter (2xx). Other statuses (400, 5xx) leave the counter untouched.
-func (rl *RateLimits) identityGuard(next http.Handler, route string, identityOf func(credentials) string) http.Handler {
+// identityGuard implements "check before, charge after" for the sign-in lock
+// of one address in one project: a locked one is rejected without touching the
+// database; otherwise the handler runs and its status decides whether to record
+// a failure (401/403) or clear the counter (2xx). Other statuses (400, 5xx)
+// leave the counter untouched. identityOf names the address a body signs in as,
+// and whether it checks a password at all; such a body without an address is
+// refused, as is a body RequestBody cannot read.
+func identityGuard[T signInBody](rl *RateLimits, next http.Handler, route string, identityOf func(T) (string, bool)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := ratelimit.IdentityKey(identityOf(peekCredentials(r)))
-		if key == "" {
+		body, err := RequestBody[T](r)
+		if err != nil {
+			refuseUnreadableBody(w)
+			return
+		}
+		r = withRequestBody(r, body)
+		address, checksPassword := identityOf(body)
+		if !checksPassword {
 			next.ServeHTTP(w, r)
+			return
+		}
+		key := ratelimit.IdentityKey(chi.URLParam(r, projectIDParam), address)
+		if key == "" {
+			refuseUnreadableBody(w)
 			return
 		}
 		decision, err := rl.loginFailures.Exhausted(r.Context(), key)
@@ -366,24 +374,6 @@ func (rl *RateLimits) identityGuard(next http.Handler, route string, identityOf 
 			rl.recordOutcome(r.Context(), route, key, true)
 		}
 	})
-}
-
-// peekCredentials reads the body to extract the identity and puts an
-// equivalent body back so the handler can decode it again. A malformed body
-// yields zero credentials; validation stays the handler's responsibility.
-func peekCredentials(r *http.Request) credentials {
-	var creds credentials
-	if r.Body == nil {
-		return creds
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxIdentityBodyBytes))
-	r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	if err != nil {
-		return credentials{}
-	}
-	_ = json.Unmarshal(body, &creds)
-	return creds
 }
 
 // refuseUncounted answers 503 with Retry-After when the shared store could
