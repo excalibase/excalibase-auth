@@ -82,11 +82,11 @@ func TestSharedRateLimits_EveryRouteFailsClosedWhenTheStoreIsDown(t *testing.T) 
 	if limits.AllowSignup(ctx, "proj") {
 		t.Fatal("AllowSignup allowed a sign-up it could not count")
 	}
-	if _, err := limits.PasswordLockedOut(ctx, "alice@example.com"); err == nil {
+	if _, err := limits.PasswordLockedOut(ctx, "proj", "alice@example.com"); err == nil {
 		t.Fatal("PasswordLockedOut hid a lock it could not read")
 	}
-	limits.RecordPasswordCheck(ctx, "alice@example.com", false)
-	limits.RecordPasswordCheck(ctx, "alice@example.com", true)
+	limits.RecordPasswordCheck(ctx, "proj", "alice@example.com", false)
+	limits.RecordPasswordCheck(ctx, "proj", "alice@example.com", true)
 }
 
 // failing is a budget whose store always errors.
@@ -126,7 +126,7 @@ func TestSharedRateLimits_IdentityLockPeekFailsClosed(t *testing.T) {
 		rr := post(reachedRouter(limits, &reached), path, "203.0.113.1", body)
 		assertStoreRefusal(t, path, rr, reached)
 	}
-	if _, err := limits.PasswordLockedOut(context.Background(), "alice@example.com"); err == nil {
+	if _, err := limits.PasswordLockedOut(context.Background(), "proj", "alice@example.com"); err == nil {
 		t.Fatal("PasswordLockedOut hid a store error")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -100,15 +101,17 @@ func contains(nets []*net.IPNet, ip net.IP) bool {
 	return false
 }
 
-// IdentityKey derives a stable, non-reversible limiter key from a login
-// identity (email/username). The digest is what gets stored and what any
-// diagnostic could safely reference; the raw identity never leaves the
-// request. Empty input yields an empty key so callers can skip the check.
-func IdentityKey(identity string) string {
-	normalized := strings.ToLower(strings.TrimSpace(identity))
-	if normalized == "" {
+// IdentityKey derives a stable, non-reversible limiter key for one sign-in
+// address of one project. The digest is what gets stored and what any
+// diagnostic could safely reference; the raw address never leaves the request.
+// The address is taken exactly as the account lookup compares it, so each
+// account has its own count. A blank address yields an empty key, which callers
+// must refuse.
+func IdentityKey(projectID, address string) string {
+	if strings.TrimSpace(address) == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(normalized))
+	// The length keeps one pair from spelling another.
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(projectID)) + ":" + projectID + address))
 	return hex.EncodeToString(sum[:])
 }

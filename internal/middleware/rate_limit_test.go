@@ -237,27 +237,11 @@ func TestRateLimit_TokenPasswordGrantSharesIdentityLock(t *testing.T) {
 	}
 }
 
-func TestRateLimit_BodyIsPassedThroughToHandler(t *testing.T) {
+func TestRateLimit_UnreadableBodyNeverReachesHandler(t *testing.T) {
 	limits := NewRateLimits(testConfig())
-	var seen string
-	h := limits.Login(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Email string `json:"email"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		seen = req.Email
-	}))
-	post(h, testLoginPath, "203.0.113.1", loginBody)
-	if seen != "alice@example.com" {
-		t.Errorf("handler must still be able to read the body, got %q", seen)
-	}
-}
-
-func TestRateLimit_MalformedBodyStillReachesHandler(t *testing.T) {
-	limits := NewRateLimits(testConfig())
-	h := limits.Login(statusHandler(http.StatusBadRequest))
+	h := limits.Login(statusHandler(http.StatusOK))
 	if rr := post(h, testLoginPath, "203.0.113.1", "{not json"); rr.Code != http.StatusBadRequest {
-		t.Errorf("handler owns validation errors: got %d, want 400", rr.Code)
+		t.Errorf("got %d, want 400", rr.Code)
 	}
 }
 

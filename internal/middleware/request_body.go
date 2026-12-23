@@ -1,0 +1,60 @@
+package middleware
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/excalibase/auth/internal/domain"
+)
+
+// MaxCredentialBody bounds a sign-in body, which carries a few short fields.
+const MaxCredentialBody = 1 << 20
+
+// The fields of a refusal body.
+const (
+	errorField  = "error"
+	statusField = "status"
+)
+
+var errUnreadableBody = errors.New("invalid request")
+
+type requestBodyKey struct{}
+
+// signInBody is a body the sign-in limits read before its handler does.
+type signInBody interface {
+	domain.LoginRequest | domain.TokenRequest
+}
+
+// RequestBody is the sign-in body of r: the value the limits already read, so
+// both work from one parse, or read here where no limit applies. A body that is
+// over MaxCredentialBody or is not exactly one JSON value of this shape is an
+// error.
+func RequestBody[T signInBody](r *http.Request) (T, error) {
+	if parsed, ok := r.Context().Value(requestBodyKey{}).(T); ok {
+		return parsed, nil
+	}
+	var body T
+	if r.Body == nil {
+		return body, errUnreadableBody
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxCredentialBody+1))
+	if err != nil || len(raw) > MaxCredentialBody || json.Unmarshal(raw, &body) != nil {
+		var none T
+		return none, errUnreadableBody
+	}
+	return body, nil
+}
+
+func withRequestBody[T signInBody](r *http.Request, body T) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), requestBodyKey{}, body))
+}
+
+func refuseUnreadableBody(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	// The status is already sent; a client that left cannot be told more.
+	_ = json.NewEncoder(w).Encode(map[string]any{errorField: errUnreadableBody.Error(), statusField: http.StatusBadRequest})
+}
