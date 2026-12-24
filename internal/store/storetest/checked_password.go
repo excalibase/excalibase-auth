@@ -98,15 +98,23 @@ func changeNeedsCheckedPassword(t *testing.T, db store.Store) {
 	}
 }
 
-// The new password arrives while the rotation holds its transaction open.
 func rotationMeetsNewPassword(t *testing.T, db store.Store, renew func(*testing.T, store.Store, int64) error) {
-	ctx := context.Background()
 	id, _ := newUser(t, db, "rotation-meets")
 	presented, _ := liveSession(t, db, id)
+	successor := rotationMeets(t, db, presented, func() error { return renew(t, db, id) })
+	if !revoked(t, db, successor) {
+		t.Fatal("the rotated session outlived the new password")
+	}
+}
+
+// rotationMeets rotates presented and runs arrives while the rotation holds its
+// transaction open. It returns the successor.
+func rotationMeets(t *testing.T, db store.Store, presented string, arrives func() error) string {
+	t.Helper()
 	successor := hash(t)
 	done := make(chan error, 1)
-	_, _, err := db.RotateRefreshToken(ctx, presented, successor, func(store.Account) error {
-		go func() { done <- renew(t, db, id) }()
+	_, _, err := db.RotateRefreshToken(context.Background(), presented, successor, func(store.Account) error {
+		go func() { done <- arrives() }()
 		// Long enough for it to finish if nothing makes it wait.
 		time.Sleep(time.Second)
 		return nil
@@ -115,11 +123,9 @@ func rotationMeetsNewPassword(t *testing.T, db store.Store, renew func(*testing.
 		t.Fatalf("rotate: %v", err)
 	}
 	if err := <-done; err != nil {
-		t.Fatalf("new password: %v", err)
+		t.Fatalf("while rotating: %v", err)
 	}
-	if !revoked(t, db, successor) {
-		t.Fatal("the rotated session outlived the new password")
-	}
+	return successor
 }
 
 // The sign-in arrives while the reset has written but not committed.

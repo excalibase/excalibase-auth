@@ -510,15 +510,43 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, err
 }
 
-func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE refresh_tokens SET revoked = TRUE WHERE family_id = ? AND revoked = FALSE", familyID.String())
-	return err
+// Whatever ends a session holds its account's row first; see pgstore.
+const holdAccount = "SELECT id FROM users WHERE id = ? FOR UPDATE"
+
+// endHeld runs one revoking statement with the account held.
+func (s *Store) endHeld(ctx context.Context, userID int64, revoke string, args ...any) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, holdAccount, userID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, revoke, args...)
+		return err
+	})
 }
 
+// endSessionOf finds whose session the query names; no session is nothing to end.
+func (s *Store) endSessionOf(ctx context.Context, find string, key any, revoke string) error {
+	var userID int64
+	var family string
+	err := s.db.QueryRowContext(ctx, find, key).Scan(&userID, &family)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.endHeld(ctx, userID, revoke, family)
+}
+
+const revokeFamily = "UPDATE refresh_tokens SET revoked = TRUE WHERE family_id = ? AND revoked = FALSE"
+
+func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
+	return s.endSessionOf(ctx, "SELECT user_id, family_id FROM refresh_tokens WHERE family_id = ? LIMIT 1", familyID.String(), revokeFamily)
+}
+
+// RevokeRefreshToken ends the token's session; see pgstore.
 func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE refresh_tokens SET revoked = TRUE WHERE token_hash = ?", hash)
-	return err
+	return s.endSessionOf(ctx, "SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = ?", hash, revokeFamily)
 }
 
 // RevokeUserRefreshTokens also ends the links in flight; see pgstore.
@@ -528,6 +556,7 @@ func (s *Store) RevokeUserRefreshTokens(ctx context.Context, userID int64) error
 
 func endSessionsAndLinks(ctx context.Context, tx *sql.Tx, userID int64) error {
 	for _, statement := range []string{
+		holdAccount,
 		"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE",
 		"DELETE FROM flow_states WHERE link_user_id = ?",
 		"DELETE FROM auth_codes WHERE user_id = ? AND link_provider IS NOT NULL",

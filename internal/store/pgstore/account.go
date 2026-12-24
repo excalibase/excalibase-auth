@@ -108,10 +108,9 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, 
 }
 
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keep uuid.UUID) error {
-	_, err := s.pool.Exec(ctx,
+	return s.endHeld(ctx, holdAccount, userID,
 		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND family_id <> $2 AND revoked = false",
 		userID, keep)
-	return err
 }
 
 // referenced reads an app table's reference to a deleted account as ErrUserReferenced.

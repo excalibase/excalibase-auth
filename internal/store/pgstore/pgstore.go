@@ -353,15 +353,36 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, notFound(err)
 }
 
-func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx,
-		"UPDATE auth.refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", familyID)
-	return err
+// Whatever ends a session holds its account's row first, as whatever saves one
+// does: a rotation under way finishes first and is ended with the rest.
+const (
+	holdAccount       = `SELECT 1 FROM auth.users WHERE id = $1 FOR NO KEY UPDATE`
+	holdFamilyAccount = `SELECT 1 FROM auth.users WHERE id IN (SELECT user_id FROM auth.refresh_tokens WHERE family_id = $1) FOR NO KEY UPDATE`
+	holdTokenAccount  = `SELECT 1 FROM auth.users WHERE id IN (SELECT user_id FROM auth.refresh_tokens WHERE token_hash = $1) FOR NO KEY UPDATE`
+)
+
+// endHeld runs one revoking statement with the account held.
+func (s *Store) endHeld(ctx context.Context, hold string, key any, revoke string, args ...any) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, hold, key); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, revoke, args...)
+		return err
+	})
 }
 
+func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
+	return s.endHeld(ctx, holdFamilyAccount, familyID,
+		"UPDATE auth.refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", familyID)
+}
+
+// RevokeRefreshToken ends the token's session: its successors, if it was
+// rotated meanwhile, go with it.
 func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
-	_, err := s.pool.Exec(ctx, "UPDATE auth.refresh_tokens SET revoked = true WHERE token_hash = $1", hash)
-	return err
+	return s.endHeld(ctx, holdTokenAccount, hash,
+		`UPDATE auth.refresh_tokens SET revoked = true
+		 WHERE family_id = (SELECT family_id FROM auth.refresh_tokens WHERE token_hash = $1) AND revoked = false`, hash)
 }
 
 // RevokeUserRefreshTokens also ends the links the account has in flight, which
@@ -372,6 +393,7 @@ func (s *Store) RevokeUserRefreshTokens(ctx context.Context, userID int64) error
 
 func endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
 	for _, statement := range []string{
+		holdAccount,
 		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND revoked = false",
 		"DELETE FROM auth.flow_states WHERE link_user_id = $1",
 		"DELETE FROM auth.auth_codes WHERE user_id = $1 AND link_provider IS NOT NULL",

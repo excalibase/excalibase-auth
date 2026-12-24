@@ -19,6 +19,7 @@ func runAccount(t *testing.T, fx Fixture) {
 	t.Run("metadata merges by top-level key and null removes one", func(t *testing.T) { profileMerges(t, fx.Store) })
 	t.Run("a merge past the limit changes nothing", func(t *testing.T) { profileLimit(t, fx.Store) })
 	runCheckedPassword(t, fx)
+	runEndingSessions(t, fx.Store)
 	t.Run("a password change ends every session and reset link", func(t *testing.T) { passwordChangeEnds(t, fx.Store) })
 	t.Run("signing out the others keeps one session", func(t *testing.T) { revokeOthersKeepsOne(t, fx.Store) })
 	t.Run("a refresh token's state names its account", func(t *testing.T) { refreshStateNamesAccount(t, fx.Store) })
