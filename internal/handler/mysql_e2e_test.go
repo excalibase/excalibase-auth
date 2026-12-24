@@ -28,7 +28,15 @@ const mysqlProject = "/auth/test-org/test-project"
 // reached through the record provisioning files for it (ADR 0041, EXC-626).
 func setupMySQLFixture(t *testing.T, requireVerification bool) (*integrationFixture, *stubSender) {
 	t.Helper()
+	var server *testmysql.Server
+	return setupMySQLFixtureOn(t, requireVerification, &server)
+}
+
+// setupMySQLFixtureOn also hands back the server, for a test that changes it.
+func setupMySQLFixtureOn(t *testing.T, requireVerification bool, started **testmysql.Server) (*integrationFixture, *stubSender) {
+	t.Helper()
 	server := testmysql.Start(t)
+	*started = server
 	record := server.ProvisionAuth(t, "auth-admin-pw")
 	provisioning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -36,6 +44,7 @@ func setupMySQLFixture(t *testing.T, requireVerification bool) (*integrationFixt
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"projectId": "test-project", "orgSlug": "test-org",
 				"requireEmailVerification": requireVerification, "siteUrl": "https://site.test",
+				"oauthProviders": []map[string]string{{"provider": "github", "clientId": "gh-id", "callbackUrl": "https://api.test/cb"}},
 			})
 			return
 		}

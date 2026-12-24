@@ -57,10 +57,11 @@ func (h *AuthHandler) stepUpSession(w http.ResponseWriter, r *http.Request, db s
 	presented := token.Hash(refreshToken)
 	state, err := db.RefreshTokenState(r.Context(), presented)
 	switch {
-	case errors.Is(err, store.ErrUnavailable):
-		httpError(w, errProjectDBUnavailable.Error(), http.StatusServiceUnavailable)
+	case err != nil:
+		status, failure := storeRefusal(err, http.StatusUnauthorized, errInvalidRefreshToken)
+		httpError(w, failure.Error(), status)
 		return stepUpSession{}, false
-	case err != nil || state.UserID != claims.UserID:
+	case state.UserID != claims.UserID:
 		httpError(w, errInvalidRefreshToken.Error(), http.StatusUnauthorized)
 		return stepUpSession{}, false
 	case state.Revoked:

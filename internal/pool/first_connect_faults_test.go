@@ -55,6 +55,7 @@ func TestAnOutageInsideAMigrationErrorIsSeen(t *testing.T) {
 		"wrapped and joined": {errors.Join(fmt.Errorf("migrate up: %w", database.Error{OrigErr: shutdown}), errors.New("unlock")), true},
 		"a refused query":    {database.Error{OrigErr: refused}, false},
 		"no cause kept":      {&database.Error{Err: "try lock failed"}, false},
+		"read-only database": {database.Error{OrigErr: &pgconn.PgError{Code: "25006"}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mgr := scriptedManager(t, unreachableRecord(t), func(context.Context, *pgxpool.Pool) error { return c.failure })

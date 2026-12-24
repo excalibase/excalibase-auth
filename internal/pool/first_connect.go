@@ -50,7 +50,7 @@ func recoverConnect(projectID string, err *error) {
 // causedByOutage also looks inside the migration library's errors, which keep
 // their cause where errors.Is does not reach.
 func causedByOutage(err error) bool {
-	if store.IsOutage(err) {
+	if store.IsDown(err) {
 		return true
 	}
 	var byValue database.Error

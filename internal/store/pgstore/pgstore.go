@@ -340,8 +340,11 @@ func (s *Store) rotate(ctx context.Context, presented, successor string, shape f
 	}
 	session.AMR = store.SplitAMR(amr)
 	account, err := scanAccount(tx.QueryRow(ctx, "SELECT "+accountColumns+" FROM auth.users WHERE id = $1", userID))
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return store.Account{}, store.RefreshSession{}, store.ErrNoAccount
+	}
+	if err != nil {
+		return store.Account{}, store.RefreshSession{}, err
 	}
 	account.PasswordHash = ""
 	if err := shape(account, &session); err != nil {

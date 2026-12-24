@@ -48,6 +48,15 @@ func TestIntegration_MySQLStoreKeepsTheStoreContract(t *testing.T) {
 	root := server.Root(t)
 	storetest.Run(t, storetest.Fixture{
 		Store: db,
+		BreakAccountReads: func(t *testing.T) func() {
+			rename := func(from, to string) {
+				if _, err := root.Exec("ALTER TABLE `auth`.`users` RENAME COLUMN " + from + " TO " + to); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rename("full_name", "full_name_away")
+			return func() { rename("full_name_away", "full_name") }
+		},
 		HoldAccount: func(t *testing.T, id int64) func() {
 			tx, err := root.Begin()
 			if err == nil {

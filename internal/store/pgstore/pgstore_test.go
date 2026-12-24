@@ -42,6 +42,15 @@ func TestIntegration_PostgresStoreKeepsTheStoreContract(t *testing.T) {
 	t.Cleanup(db.Close)
 	storetest.Run(t, storetest.Fixture{
 		Store: db,
+		BreakAccountReads: func(t *testing.T) func() {
+			rename := func(from, to string) {
+				if _, err := pool.Exec(ctx, "ALTER TABLE auth.users RENAME COLUMN "+from+" TO "+to); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rename("full_name", "full_name_away")
+			return func() { rename("full_name_away", "full_name") }
+		},
 		HoldAccount: func(t *testing.T, id int64) func() {
 			tx, err := pool.Begin(ctx)
 			if err == nil {

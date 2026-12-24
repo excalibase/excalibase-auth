@@ -495,8 +495,10 @@ func (s *Store) rotate(ctx context.Context, presented, successor string, shape f
 
 func (s *Store) rotatingAccount(ctx context.Context, tx *sql.Tx, userID int64) (store.Account, error) {
 	var read accountRow
-	if err := tx.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM users WHERE id = ?", userID).Scan(read.fields()...); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM users WHERE id = ?", userID).Scan(read.fields()...); errors.Is(err, sql.ErrNoRows) {
 		return store.Account{}, store.ErrNoAccount
+	} else if err != nil {
+		return store.Account{}, err
 	}
 	read.account.PasswordHash = ""
 	return read.decoded()

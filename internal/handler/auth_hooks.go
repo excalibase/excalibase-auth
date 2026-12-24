@@ -245,8 +245,11 @@ func (h *AuthHandler) guestUpgradeAllowed(ctx context.Context, db store.Store, p
 		return nil
 	}
 	account, err := db.AccountByID(ctx, userID)
-	if err != nil || !account.IsGuest {
+	if errors.Is(err, store.ErrNotFound) || err == nil && !account.IsGuest {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	return h.allowNewUser(ctx, projectID, newUser{Method: methodGuestUpgrade, Provider: provider, Email: address})
 }

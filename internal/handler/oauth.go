@@ -178,7 +178,12 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, err := db.ConsumeFlowState(r.Context(), token.Hash(query.Get("state")))
 	// A link ticket's row has no provider verifier; it is never a state.
-	if err != nil || flow.Provider != chi.URLParam(r, "provider") || flow.IDPCodeVerifier == "" {
+	if err != nil {
+		status, failure := storeRefusal(err, http.StatusBadRequest, errFlowInvalid)
+		httpError(w, failure.Error(), status)
+		return
+	}
+	if flow.Provider != chi.URLParam(r, "provider") || flow.IDPCodeVerifier == "" {
 		httpError(w, errFlowInvalid.Error(), http.StatusBadRequest)
 		return
 	}
@@ -314,7 +319,11 @@ func (h *AuthHandler) exchangePKCE(r *http.Request, projectID, code, verifier st
 		return nil, status, perr
 	}
 	redeemed, err := db.RedeemAuthCode(r.Context(), token.Hash(code))
-	if err != nil || code == "" || !oauth.VerifierMatches(verifier, redeemed.CodeChallenge) {
+	if err != nil {
+		status, failure := storeRefusal(err, http.StatusBadRequest, errInvalidGrant)
+		return nil, status, failure
+	}
+	if code == "" || !oauth.VerifierMatches(verifier, redeemed.CodeChallenge) {
 		return nil, http.StatusBadRequest, errInvalidGrant
 	}
 	linking := redeemed.Link.Provider != ""

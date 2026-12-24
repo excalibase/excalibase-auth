@@ -250,7 +250,12 @@ func (h *AuthHandler) authorizeLink(w http.ResponseWriter, r *http.Request, tick
 		return
 	}
 	pending, err := db.ConsumeFlowState(r.Context(), linkTicketHash(ticket))
-	if err != nil || pending.LinkUserID == 0 || pending.IDPCodeVerifier != "" {
+	if err != nil {
+		status, failure := storeRefusal(err, http.StatusBadRequest, errFlowInvalid)
+		httpError(w, failure.Error(), status)
+		return
+	}
+	if pending.LinkUserID == 0 || pending.IDPCodeVerifier != "" {
 		httpError(w, errFlowInvalid.Error(), http.StatusBadRequest)
 		return
 	}
@@ -398,7 +403,8 @@ func (h *AuthHandler) finishAddressLink(w http.ResponseWriter, r *http.Request, 
 func (h *AuthHandler) accountSession(r *http.Request, db store.Store, projectID string, userID int64, signedIn bool) (*domain.AuthResponse, int, error) {
 	account, err := db.AccountByID(r.Context(), userID)
 	if err != nil {
-		return nil, http.StatusBadRequest, errInvalidGrant
+		status, failure := storeRefusal(err, http.StatusBadRequest, errInvalidGrant)
+		return nil, status, failure
 	}
 	if !account.Enabled {
 		return nil, http.StatusForbidden, errAccountDisabled
