@@ -139,7 +139,7 @@ func TestAPIKey_Create_PublicScopeForbidden(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("public-scope token must be 403 on CreateAPIKey, got %d", w.Code)
 	}
-	assertErrorContains(t, w.Body.Bytes(), "scope")
+	assertErrorContains(t, w.Body.Bytes(), "created and revoked in Studio")
 }
 
 func TestAPIKey_List_PublicScopeForbidden(t *testing.T) {
@@ -156,23 +156,33 @@ func TestAPIKey_List_PublicScopeForbidden(t *testing.T) {
 	}
 }
 
-// A service-scope token (secret key) is allowed to manage keys for its project.
-func TestAPIKey_Create_ServiceScopeSameProjectPassesAuthz(t *testing.T) {
+// A secret key lives on servers and leaks with them: it may look at the keys, but only a person in
+// Studio makes or ends one.
+func TestAPIKey_SecretKeySessionOnlyLists(t *testing.T) {
 	r, svc := setupAuthzRouter(t)
 	token := mintToken(t, svc, "test-project", "service")
 
-	body := `{"name":"ci","keyType":"secret"}`
-	req := httptest.NewRequest("POST", "/auth/test-org/test-project/api-keys/", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	if w.Code == 401 || w.Code == 403 {
-		t.Fatalf("service-scope same-project token must pass authz, got %d", w.Code)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
 	}
-	if w.Code != 503 {
-		t.Errorf("expected 503 (authz passed, DB unreachable), got %d", w.Code)
+
+	for _, w := range []*httptest.ResponseRecorder{
+		call("POST", "/auth/test-org/test-project/api-keys/", `{"name":"ci","keyType":"publishable"}`),
+		call("DELETE", "/auth/test-org/test-project/api-keys/42", ""),
+	} {
+		if w.Code != 403 {
+			t.Fatalf("secret key changing keys: got %d, want 403", w.Code)
+		}
+		assertErrorContains(t, w.Body.Bytes(), "API keys are created and revoked in Studio.")
+	}
+	// 503: past the check, the project database is not there.
+	if w := call("GET", "/auth/test-org/test-project/api-keys/", ""); w.Code != 503 {
+		t.Errorf("secret key listing keys: got %d, want 503", w.Code)
 	}
 }
 

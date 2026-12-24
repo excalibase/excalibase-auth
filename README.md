@@ -230,7 +230,8 @@ Two callers may use `/users`, both for the project in the path only (`/users/{us
 - the project's **secret-key token** (`role` and `scope` both `service`).
 
 End-user, publishable-key (`anon`) and `key_admin` tokens are refused, and a `user_admin` token is refused
-by `/api-keys`. No token or a bad one answers `401`; the wrong kind of token `403 insufficient_scope`; a
+by `/api-keys`. API keys are created and revoked in Studio: `POST` and `DELETE` on `/api-keys` take only the
+`key_admin` token the control plane signs, a secret-key token can only list them. No token or a bad one answers `401`; the wrong kind of token `403 insufficient_scope`; a
 token for another project `403 token_project_mismatch`.
 
 ```bash

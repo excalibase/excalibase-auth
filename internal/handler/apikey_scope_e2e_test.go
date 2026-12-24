@@ -151,10 +151,13 @@ func TestIntegration_APIKey_OperatorManagesKeys(t *testing.T) {
 	fx, cleanup := setupIntegrationFixture(t)
 	defer cleanup()
 	opJWT := operatorJWT(t, fx)
+	studio := studioToken(t, fx)
+	expectStatus(t, sendAuthed(t, fx.srv, "POST", apiKeysPath, opJWT, map[string]string{"name": "x", "keyType": "secret"}),
+		403, "secret key creating a key")
 
-	resp := sendAuthed(t, fx.srv, "POST", apiKeysPath, opJWT, map[string]string{"name": "backend", "keyType": "secret"})
+	resp := sendAuthed(t, fx.srv, "POST", apiKeysPath, studio, map[string]string{"name": "backend", "keyType": "secret"})
 	if resp.StatusCode != 201 {
-		t.Fatalf("operator create secret key: got %d", resp.StatusCode)
+		t.Fatalf("Studio create secret key: got %d", resp.StatusCode)
 	}
 	var created map[string]interface{}
 	decodeJSON(resp, &created)
@@ -172,7 +175,10 @@ func TestIntegration_APIKey_OperatorManagesKeys(t *testing.T) {
 	}
 
 	expectStatus(t, sendAuthed(t, fx.srv, "GET", apiKeysPath, opJWT, nil), 200, "operator list")
-	expectStatus(t, sendAuthed(t, fx.srv, "DELETE", fmt.Sprintf("%s%d", apiKeysPath, newID), opJWT, nil), 204, "operator revoke")
+	revoke := fmt.Sprintf("%s%d", apiKeysPath, newID)
+	expectStatus(t, sendAuthed(t, fx.srv, "DELETE", revoke, opJWT, nil), 403, "secret key revoking a key")
+	expectStatus(t, exchangeAPIKeyForTest(fx.srv, newKey), 200, "key after the secret key's revoke attempt")
+	expectStatus(t, sendAuthed(t, fx.srv, "DELETE", revoke, studio, nil), 204, "Studio revoke")
 	expectStatus(t, exchangeAPIKeyForTest(fx.srv, newKey), 401, "revoked key exchange")
 }
 
