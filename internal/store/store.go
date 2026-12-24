@@ -312,7 +312,6 @@ type Store interface {
 	AccountByEmail(ctx context.Context, email string) (Account, error)
 	AccountByID(ctx context.Context, id int64) (Account, error)
 	TouchLastLogin(ctx context.Context, userID int64) error
-	SetPassword(ctx context.Context, userID int64, passwordHash string) error
 	// MarkVerified records the proof, revokes every refresh token and, unless
 	// keepPassword, replaces the password with replacement, all at once.
 	MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (email string, err error)
@@ -336,8 +335,12 @@ type Store interface {
 	// stores the new one. confirmsPassword applies to email verification only.
 	IssueToken(ctx context.Context, kind TokenKind, userID int64, hash string, expiresAt time.Time, confirmsPassword bool) error
 	LookupToken(ctx context.Context, kind TokenKind, hash string) (SingleUseToken, error)
-	// ClaimToken consumes a looked-up row; false when another request did.
-	ClaimToken(ctx context.Context, kind TokenKind, rowID int64) (bool, error)
+	// ResetPasswordByLink spends a reset link, stores the new hash and ends
+	// every session, all at once. false: another request spent the link.
+	ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error)
+	// VerifyByLink spends a verification link and does what MarkVerified does,
+	// all at once. claimed is false when another request spent the link.
+	VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (email string, claimed bool, err error)
 
 	// SignInWithIdentity finds or creates the account of a provider account in
 	// one transaction. ErrSignupsDisabled when it would create one and

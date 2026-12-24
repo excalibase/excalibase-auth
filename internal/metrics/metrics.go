@@ -97,3 +97,19 @@ func Middleware(next http.Handler) http.Handler {
 		httpRequests.WithLabelValues(route, r.Method, strconv.Itoa(status)).Inc()
 	})
 }
+
+// MigrationFailures counts first connects that left a project on old sign-in
+// tables; reason is dirty (half-finished, needs a person) or other (EXC-1245).
+var MigrationFailures = newMigrationFailures()
+
+func newMigrationFailures() *prometheus.CounterVec {
+	failures := promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "auth_migration_failures_total",
+		Help: "Project sign-in table updates that failed for another reason than an outage, by reason.",
+	}, []string{"reason"})
+	// Present from the start, so that the first failure is a change an alert sees.
+	for _, reason := range []string{"dirty", "other"} {
+		failures.WithLabelValues(reason)
+	}
+	return failures
+}

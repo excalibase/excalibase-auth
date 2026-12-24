@@ -77,24 +77,33 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.sendPasswordReset(r, projectID, req.Email)
+	db, account, err := h.mailableAccount(r, projectID, req.Email)
+	if err != nil {
+		writePoolFailure(w, err)
+		return
+	}
+	if db != nil {
+		h.mailPasswordReset(r.Context(), db, projectID, account.ID, req.Email)
+	}
 	writeJSON(w, map[string]interface{}{"message": resetSentMessage})
 }
 
-// sendPasswordReset mails a reset link when the address belongs to a real
-// account. It reports nothing back: every outcome must look the same outside.
-func (h *AuthHandler) sendPasswordReset(r *http.Request, projectID, address string) {
+// mailableAccount finds who a mail is for. An error means the project database
+// could not be asked, which every address hears alike; a nil store with no
+// error means there is nobody to mail.
+func (h *AuthHandler) mailableAccount(r *http.Request, projectID, address string) (store.Store, store.Account, error) {
 	db, err := h.poolMgr.GetStore(r.Context(), chi.URLParam(r, "orgSlug"), projectID)
 	if err != nil {
-		return
+		return nil, store.Account{}, err
 	}
-
 	account, err := db.AccountByEmail(r.Context(), address)
-	if err != nil {
-		return
+	if store.IsOutage(err) {
+		return nil, store.Account{}, err
 	}
-
-	h.mailPasswordReset(r.Context(), db, projectID, account.ID, address)
+	if err != nil {
+		return nil, store.Account{}, nil
+	}
+	return db, account, nil
 }
 
 // mailPasswordReset mints a reset link and mails it. issue invalidates anything
@@ -166,26 +175,22 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeHashFailure(w, r, err)
 		return
 	}
-	userID, err := passwordResetTokens.redeem(r.Context(), db, req.Token)
+	found, err := passwordResetTokens.lookup(r.Context(), db, req.Token)
 	if err != nil {
 		writeRedeemFailure(w, err)
 		return
 	}
-
-	if err := applyNewPassword(r.Context(), db, userID, hash); err != nil {
+	// The link is spent only together with the new password.
+	claimed, err := db.ResetPasswordByLink(r.Context(), found.RowID, found.UserID, hash)
+	if err != nil {
 		writeStoreOutageOr(w, err, "failed to reset password")
 		return
 	}
-
-	log.Printf("auth.reset.completed project=%s userId=%d", safeLog(projectID), userID)
-	writeJSON(w, map[string]interface{}{"message": "Password has been reset"})
-}
-
-// applyNewPassword stores the new credential hash and revokes every refresh
-// token the account holds.
-func applyNewPassword(ctx context.Context, db store.Store, userID int64, hash string) error {
-	if err := db.SetPassword(ctx, userID, hash); err != nil {
-		return err
+	if !claimed {
+		writeRedeemFailure(w, errTokenNotRedeemable)
+		return
 	}
-	return db.RevokeUserRefreshTokens(ctx, userID)
+
+	log.Printf("auth.reset.completed project=%s userId=%d", safeLog(projectID), found.UserID)
+	writeJSON(w, map[string]interface{}{"message": "Password has been reset"})
 }

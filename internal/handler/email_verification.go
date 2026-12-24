@@ -135,52 +135,36 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redeemed, err := redeemVerification(r.Context(), db, plaintext)
+	redeemed, err := emailVerificationTokens.lookup(r.Context(), db, plaintext)
 	if err != nil {
 		writeRedeemFailure(w, err)
 		return
 	}
-	address, err := markVerified(r.Context(), db, redeemed)
+	// The link is spent only together with the proof. It also revokes every
+	// refresh token and disables a password the link did not prove.
+	address, claimed, err := db.VerifyByLink(r.Context(), redeemed.RowID, redeemed.UserID,
+		redeemed.ConfirmsPassword, unprovenHashMarker)
 	if err != nil {
 		writeStoreOutageOr(w, err, "failed to verify email")
 		return
 	}
+	if !claimed {
+		writeRedeemFailure(w, errTokenNotRedeemable)
+		return
+	}
 
-	log.Printf("auth.verification.confirmed project=%s userId=%d", safeLog(projectID), redeemed.userID)
-	if redeemed.confirmsPassword {
+	log.Printf("auth.verification.confirmed project=%s userId=%d", safeLog(projectID), redeemed.UserID)
+	if redeemed.ConfirmsPassword {
 		writeJSON(w, map[string]interface{}{"verified": true})
 		return
 	}
-	h.mailPasswordReset(r.Context(), db, projectID, redeemed.userID, address)
+	h.mailPasswordReset(r.Context(), db, projectID, redeemed.UserID, address)
 	writeJSON(w, map[string]interface{}{"verified": true, "passwordResetRequired": true})
 }
 
 // unprovenHashMarker is stored in place of a hash nobody proved; it never parses
 // as argon2id, so every password check against it fails.
 const unprovenHashMarker = "!reset-required"
-
-type redeemedVerification struct {
-	userID           int64
-	confirmsPassword bool
-}
-
-// redeemVerification consumes a live link and reports what it proves.
-func redeemVerification(ctx context.Context, db store.Store, plaintext string) (redeemedVerification, error) {
-	found, err := emailVerificationTokens.lookup(ctx, db, plaintext)
-	if err != nil {
-		return redeemedVerification{}, err
-	}
-	if err := emailVerificationTokens.claim(ctx, db, found.RowID); err != nil {
-		return redeemedVerification{}, err
-	}
-	return redeemedVerification{userID: found.UserID, confirmsPassword: found.ConfirmsPassword}, nil
-}
-
-// markVerified records the proof, revokes every refresh token, and disables a
-// password the link did not prove, all at once. It returns the address.
-func markVerified(ctx context.Context, db store.Store, redeemed redeemedVerification) (string, error) {
-	return db.MarkVerified(ctx, redeemed.userID, redeemed.confirmsPassword, unprovenHashMarker)
-}
 
 // ResendVerification re-sends the verification link. It answers 200 for every
 // address so it cannot be used to discover which accounts exist, and is capped
@@ -209,23 +193,13 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.resendVerificationFor(r, projectID, req.Email)
-	writeJSON(w, map[string]interface{}{"message": verificationSentMessage})
-}
-
-// resendVerificationFor mails a fresh link when the address belongs to an
-// existing, still-unverified account. It reports nothing back to the caller:
-// every outcome must look identical from outside.
-func (h *AuthHandler) resendVerificationFor(r *http.Request, projectID, address string) {
-	db, err := h.poolMgr.GetStore(r.Context(), chi.URLParam(r, "orgSlug"), projectID)
+	db, account, err := h.mailableAccount(r, projectID, req.Email)
 	if err != nil {
+		writePoolFailure(w, err)
 		return
 	}
-
-	account, err := db.AccountByEmail(r.Context(), address)
-	if err != nil || account.EmailVerified {
-		return
+	if db != nil && !account.EmailVerified {
+		h.sendVerification(r.Context(), db, projectID, account.ID, req.Email, h.siteURLFor(r.Context(), projectID), false)
 	}
-
-	h.sendVerification(r.Context(), db, projectID, account.ID, address, h.siteURLFor(r.Context(), projectID), false)
+	writeJSON(w, map[string]interface{}{"message": verificationSentMessage})
 }

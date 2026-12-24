@@ -192,15 +192,35 @@ func runUsers(t *testing.T, fx Fixture) {
 		}
 	})
 
-	t.Run("a new password is stored", func(t *testing.T) {
+	t.Run("a reset link stores the password, once", func(t *testing.T) {
 		id, email := newUser(t, db, "password")
-		if err := db.SetPassword(ctx, id, "reset-hash"); err != nil {
+		first := hash(t)
+		if err := db.IssueToken(ctx, store.PasswordReset, id, first, time.Now().Add(time.Hour), false); err != nil {
 			t.Fatal(err)
 		}
-		if account, _ := db.AccountByEmail(ctx, email); account.PasswordHash != "reset-hash" {
+		link, err := db.LookupToken(ctx, store.PasswordReset, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for attempt, wanted := range []bool{true, false} {
+			claimed, err := db.ResetPasswordByLink(ctx, link.RowID, id, fmt.Sprintf("reset-hash-%d", attempt))
+			if err != nil || claimed != wanted {
+				t.Fatalf("attempt %d: %v %v", attempt, claimed, err)
+			}
+		}
+		if account, _ := db.AccountByEmail(ctx, email); account.PasswordHash != "reset-hash-0" {
 			t.Fatalf("password = %q", account.PasswordHash)
 		}
 	})
+}
+
+// spendLink spends a link the way its own route does.
+func spendLink(db store.Store, kind store.TokenKind, rowID, userID int64) (bool, error) {
+	if kind == store.PasswordReset {
+		return db.ResetPasswordByLink(context.Background(), rowID, userID, "spent-hash")
+	}
+	_, claimed, err := db.VerifyByLink(context.Background(), rowID, userID, true, "!marker")
+	return claimed, err
 }
 
 func runRefresh(t *testing.T, fx Fixture) {
@@ -367,10 +387,10 @@ func runSingleUse(t *testing.T, fx Fixture) {
 			if err != nil || newest.ConfirmsPassword {
 				t.Fatalf("newest = %+v %v", newest, err)
 			}
-			if claimed, err := db.ClaimToken(ctx, kind, newest.RowID); err != nil || !claimed {
+			if claimed, err := spendLink(db, kind, newest.RowID, id); err != nil || !claimed {
 				t.Fatalf("first claim: %v %v", claimed, err)
 			}
-			if claimed, err := db.ClaimToken(ctx, kind, newest.RowID); err != nil || claimed {
+			if claimed, err := spendLink(db, kind, newest.RowID, id); err != nil || claimed {
 				t.Fatalf("second claim: %v %v", claimed, err)
 			}
 			expired := hash(t)

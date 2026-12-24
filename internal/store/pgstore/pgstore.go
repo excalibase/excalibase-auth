@@ -99,19 +99,16 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64) error {
 	return err
 }
 
-func (s *Store) SetPassword(ctx context.Context, userID int64, passwordHash string) error {
-	_, err := s.pool.Exec(ctx,
-		"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID)
-	return err
+func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
+	var address string
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, err
 }
 
-func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-
+func markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword bool, replacement string) (string, error) {
 	var address string
 	if err := tx.QueryRow(ctx,
 		`UPDATE auth.users SET email_verified = true, email_verified_at = NOW(), updated_at = NOW(),
@@ -128,7 +125,56 @@ func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword boo
 	if _, err := tx.Exec(ctx, endChangesQuery, userID); err != nil {
 		return "", err
 	}
-	return address, tx.Commit(ctx)
+	return address, nil
+}
+
+func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
+	var address string
+	claimed, err := s.spendLink(ctx, store.EmailVerification, rowID, func(tx pgx.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, claimed, err
+}
+
+func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
+	return s.spendLink(ctx, store.PasswordReset, rowID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID); err != nil {
+			return err
+		}
+		return endSessionsAndLinks(ctx, tx, userID)
+	})
+}
+
+// spendLink consumes a link row and applies what it stands for, or neither.
+func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, rowID int64, apply func(pgx.Tx) error) (bool, error) {
+	queries, err := queriesFor(kind)
+	if err != nil {
+		return false, err
+	}
+	claimed := false
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, queries.consume, rowID)
+		if err != nil || tag.RowsAffected() != 1 {
+			return err
+		}
+		claimed = true
+		return apply(tx)
+	})
+	return claimed && err == nil, err
+}
+
+func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]domain.ManagedUser, error) {
@@ -299,15 +345,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
 // RevokeUserRefreshTokens also ends the links the account has in flight, which
 // a session it no longer holds may have started.
 func (s *Store) RevokeUserRefreshTokens(ctx context.Context, userID int64) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := endSessionsAndLinks(ctx, tx, userID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.inTx(ctx, func(tx pgx.Tx) error { return endSessionsAndLinks(ctx, tx, userID) })
 }
 
 func endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
@@ -383,18 +421,6 @@ func (s *Store) LookupToken(ctx context.Context, kind store.TokenKind, hash stri
 	var found store.SingleUseToken
 	err = s.pool.QueryRow(ctx, queries.selectByHash, hash).Scan(&found.RowID, &found.UserID, &found.Hash, &found.ConfirmsPassword)
 	return found, notFound(err)
-}
-
-func (s *Store) ClaimToken(ctx context.Context, kind store.TokenKind, rowID int64) (bool, error) {
-	queries, err := queriesFor(kind)
-	if err != nil {
-		return false, err
-	}
-	tag, err := s.pool.Exec(ctx, queries.consume, rowID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Store) CreateAPIKey(ctx context.Context, hash, prefix, keyType, name string) (int64, time.Time, error) {

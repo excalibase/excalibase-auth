@@ -216,33 +216,73 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64) error {
 	return err
 }
 
-func (s *Store) SetPassword(ctx context.Context, userID int64, passwordHash string) error {
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?", passwordHash, userID)
-	return err
-}
-
 func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
 	var address string
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(email, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&address); err != nil {
-			return notFound(err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE users SET email_verified = TRUE, email_verified_at = NOW(6), updated_at = NOW(6),
-			        password = IF(?, password, ?)
-			 WHERE id = ?`,
-			keepPassword, replacement, userID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE", userID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, endChangesQuery, userID)
+	err := s.inTx(ctx, func(tx *sql.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
 		return err
 	})
 	return address, err
+}
+
+func markVerified(ctx context.Context, tx *sql.Tx, userID int64, keepPassword bool, replacement string) (string, error) {
+	var address string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(email, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&address); err != nil {
+		return "", notFound(err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET email_verified = TRUE, email_verified_at = NOW(6), updated_at = NOW(6),
+			        password = IF(?, password, ?)
+			 WHERE id = ?`,
+		keepPassword, replacement, userID); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE", userID); err != nil {
+		return "", err
+	}
+	_, err := tx.ExecContext(ctx, endChangesQuery, userID)
+	return address, err
+}
+
+func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
+	var address string
+	claimed, err := s.spendLink(ctx, store.EmailVerification, rowID, func(tx *sql.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, claimed, err
+}
+
+func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
+	return s.spendLink(ctx, store.PasswordReset, rowID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?", passwordHash, userID); err != nil {
+			return err
+		}
+		return endSessionsAndLinks(ctx, tx, userID)
+	})
+}
+
+// spendLink consumes a link row and applies what it stands for, or neither.
+func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, rowID int64, apply func(*sql.Tx) error) (bool, error) {
+	queries, err := queriesFor(kind)
+	if err != nil {
+		return false, err
+	}
+	claimed := false
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, queries.consume, rowID)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return err
+		}
+		claimed = true
+		return apply(tx)
+	})
+	return claimed && err == nil, err
 }
 
 type rowScanner interface {
@@ -537,19 +577,6 @@ func (s *Store) LookupToken(ctx context.Context, kind store.TokenKind, hash stri
 	var found store.SingleUseToken
 	err = s.db.QueryRowContext(ctx, queries.selectByHash, hash).Scan(&found.RowID, &found.UserID, &found.Hash, &found.ConfirmsPassword)
 	return found, notFound(err)
-}
-
-func (s *Store) ClaimToken(ctx context.Context, kind store.TokenKind, rowID int64) (bool, error) {
-	queries, err := queriesFor(kind)
-	if err != nil {
-		return false, err
-	}
-	result, err := s.db.ExecContext(ctx, queries.consume, rowID)
-	if err != nil {
-		return false, err
-	}
-	changed, err := result.RowsAffected()
-	return changed == 1, err
 }
 
 func (s *Store) CreateAPIKey(ctx context.Context, hash, prefix, keyType, name string) (int64, time.Time, error) {

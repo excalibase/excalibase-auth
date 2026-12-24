@@ -8,8 +8,10 @@ import (
 	"log"
 	"runtime/debug"
 
+	"github.com/excalibase/auth/internal/metrics"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/go-sql-driver/mysql"
+	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -67,7 +69,20 @@ func migrationOutage(projectID string, err error, answers func() bool) error {
 	if causedByOutage(err) || !answers() {
 		return fmt.Errorf("%w: migrate %s: %w", store.ErrUnavailable, projectID, err)
 	}
+	countMigrationFailure(projectID, err)
 	return nil
+}
+
+// countMigrationFailure makes a project left on old tables visible to staff. A
+// dirty version is a half-finished migration that only a person can finish.
+func countMigrationFailure(projectID string, err error) {
+	var dirty migrate.ErrDirty
+	if !errors.As(err, &dirty) {
+		metrics.MigrationFailures.WithLabelValues("other").Inc()
+		return
+	}
+	log.Printf("auth.migrate.dirty project=%s version=%d", projectID, dirty.Version)
+	metrics.MigrationFailures.WithLabelValues("dirty").Inc()
 }
 
 func poolAnswers(ctx context.Context, pool *pgxpool.Pool) bool {
