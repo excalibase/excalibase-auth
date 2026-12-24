@@ -63,6 +63,8 @@ func Start(t *testing.T) *Server {
 				"--transaction-isolation=READ-COMMITTED",
 				// A lenient server, so auth's own strict session mode is what is tested.
 				"--sql-mode=",
+				// A test machine full of MySQL servers runs out of the kernel's async I/O slots.
+				"--innodb-use-native-aio=0",
 			},
 			Files: []testcontainers.ContainerFile{
 				{Reader: strings.NewReader(pki.caPEM), ContainerFilePath: certDir + "/ca.pem", FileMode: 0o644},
@@ -70,8 +72,9 @@ func Start(t *testing.T) *Server {
 				{Reader: strings.NewReader(pki.serverKeyPEM), ContainerFilePath: certDir + "/server-key.pem", FileMode: 0o644},
 			},
 			WaitingFor: wait.ForAll(
-				wait.ForLog("port: 3306  MySQL Community Server"),
-				wait.ForListeningPort("3306/tcp"),
+				// Each strategy gives up after a minute of its own, too little for a first start on a busy machine.
+				wait.ForLog("port: 3306  MySQL Community Server").WithStartupTimeout(3*time.Minute),
+				wait.ForListeningPort("3306/tcp").WithStartupTimeout(3*time.Minute),
 			).WithDeadline(3 * time.Minute),
 		},
 		Started: true,
