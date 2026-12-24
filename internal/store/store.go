@@ -25,6 +25,10 @@ var ErrUnavailable = errors.New("project database unavailable")
 // ErrNoAccount means a live refresh token's account could not be read.
 var ErrNoAccount = errors.New("refresh token has no account")
 
+// ErrPasswordChanged means the account's password is no longer the one that
+// was checked, so nothing was written.
+var ErrPasswordChanged = errors.New("the password changed since it was checked")
+
 // ErrSignupsDisabled means the project takes no new accounts.
 var ErrSignupsDisabled = errors.New("new sign-ups are disabled")
 
@@ -83,6 +87,9 @@ type RefreshSession struct {
 	// that reached it, first factor first.
 	AAL int
 	AMR []string
+	// PasswordHash is the hash a sign-in checked. When set, the session is
+	// stored only while it is still the account's: ErrPasswordChanged otherwise.
+	PasswordHash string
 }
 
 // RefreshState is what a presented refresh token's row says about it.
@@ -393,8 +400,9 @@ type Store interface {
 	// when a merged object would pass the limit.
 	UpdateProfile(ctx context.Context, userID int64, change ProfileChange) (Profile, error)
 	// ChangePassword stores the hash, ends every session and link in flight and
-	// every unspent reset link, all at once.
-	ChangePassword(ctx context.Context, userID int64, passwordHash string) error
+	// every unspent reset link, all at once. It writes only while the account's
+	// hash is still checkedHash: ErrPasswordChanged otherwise.
+	ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error
 	// SaveEmailChange records a request within the limits and ends the
 	// account's earlier ones. Past the project's daily budget nothing is
 	// mailed; the link is not mailed when the address answers to another

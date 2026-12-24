@@ -379,10 +379,21 @@ func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (d
 const insertRefreshToken = `INSERT INTO refresh_tokens (token_hash, family_id, user_id, expiry_date, last_auth_at, aal, amr, created_at, revoked)
 	VALUES (?, ?, ?, ?, ?, ?, ?, NOW(6), FALSE)`
 
+// InsertRefreshToken holds the account's row while it writes, so a new
+// password either sees this session and ends it, or is seen here first.
 func (s *Store) InsertRefreshToken(ctx context.Context, hash string, userID int64, session store.RefreshSession) error {
-	_, err := s.db.ExecContext(ctx, insertRefreshToken, hash, session.FamilyID.String(), userID, session.Expiry, authTime(session),
-		store.LevelOf(session.AAL), store.JoinAMR(session.AMR))
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var current string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(password, '') FROM users WHERE id = ? FOR SHARE", userID).Scan(&current); err != nil {
+			return notFound(err)
+		}
+		if session.PasswordHash != "" && current != session.PasswordHash {
+			return store.ErrPasswordChanged
+		}
+		_, err := tx.ExecContext(ctx, insertRefreshToken, hash, session.FamilyID.String(), userID, session.Expiry, authTime(session),
+			store.LevelOf(session.AAL), store.JoinAMR(session.AMR))
+		return err
+	})
 }
 
 // authTime is the session's sign-in time, NULL when it predates the column.
@@ -418,8 +429,19 @@ func (s *Store) rotate(ctx context.Context, presented, successor string, shape f
 	var (
 		account store.Account
 		session store.RefreshSession
+		holder  int64
 	)
+	// Read outside the transaction: a plain read inside it would fix the
+	// snapshot before the wait for the account. A token never changes account.
+	if err := s.db.QueryRowContext(ctx, "SELECT user_id FROM refresh_tokens WHERE token_hash = ?", presented).Scan(&holder); err != nil {
+		return store.Account{}, store.RefreshSession{}, notFound(err)
+	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// A new password waits for the rotation, and the rotation for a new
+		// password, before either touches the sessions.
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? FOR SHARE", holder).Scan(&holder); err != nil {
+			return notFound(err)
+		}
 		var (
 			userID   int64
 			family   string

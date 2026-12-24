@@ -324,6 +324,8 @@ func statusOf(err error) int {
 	return http.StatusInternalServerError
 }
 
+var errPasswordChangedMeanwhile = errors.New("the password was changed meanwhile; sign in again")
+
 // changePassword stores the new password, ends every session of the account
 // and starts this one again, keeping when its owner signed in.
 func (h *AuthHandler) changePassword(r *http.Request, db store.Store, account store.Account, password string) (*domain.AuthResponse, error) {
@@ -334,7 +336,11 @@ func (h *AuthHandler) changePassword(r *http.Request, db store.Store, account st
 		}
 		return nil, statusError{http.StatusInternalServerError, errors.New("internal error")}
 	}
-	if err := db.ChangePassword(r.Context(), account.ID, hash); err != nil {
+	err = db.ChangePassword(r.Context(), account.ID, hash, account.PasswordHash)
+	if errors.Is(err, store.ErrPasswordChanged) {
+		return nil, statusError{http.StatusUnauthorized, errPasswordChangedMeanwhile}
+	}
+	if err != nil {
 		status, failure := storeFailure(err, http.StatusInternalServerError, errors.New("failed to change password"))
 		return nil, statusError{status, failure}
 	}
@@ -343,6 +349,7 @@ func (h *AuthHandler) changePassword(r *http.Request, db store.Store, account st
 	log.Printf("auth.user.password_changed project=%s userId=%d", safeLog(projectID), account.ID)
 	caller := middleware.ClaimsFromContext(r.Context())
 	session := carriedSession(h.newRefreshSession(methodPassword), caller)
+	session.PasswordHash = hash
 	session.AuthTime = time.Time{}
 	if caller.AuthTime != 0 {
 		session.AuthTime = time.Unix(caller.AuthTime, 0)

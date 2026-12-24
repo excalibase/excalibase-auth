@@ -18,6 +18,7 @@ func runAccount(t *testing.T, fx Fixture) {
 	t.Run("a new account reads empty metadata", func(t *testing.T) { profileStartsEmpty(t, fx.Store) })
 	t.Run("metadata merges by top-level key and null removes one", func(t *testing.T) { profileMerges(t, fx.Store) })
 	t.Run("a merge past the limit changes nothing", func(t *testing.T) { profileLimit(t, fx.Store) })
+	runCheckedPassword(t, fx)
 	t.Run("a password change ends every session and reset link", func(t *testing.T) { passwordChangeEnds(t, fx.Store) })
 	t.Run("signing out the others keeps one session", func(t *testing.T) { revokeOthersKeepsOne(t, fx.Store) })
 	t.Run("a refresh token's state names its account", func(t *testing.T) { refreshStateNamesAccount(t, fx.Store) })
@@ -139,7 +140,7 @@ func passwordChangeEnds(t *testing.T, db store.Store) {
 	if err := db.IssueToken(ctx, store.PasswordReset, id, reset, time.Now().Add(time.Hour), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ChangePassword(ctx, id, "new-hash"); err != nil {
+	if err := db.ChangePassword(ctx, id, "new-hash", passwordOf(t, db, id)); err != nil {
 		t.Fatal(err)
 	}
 	if !revoked(t, db, first) || !revoked(t, db, second) {
@@ -391,7 +392,7 @@ func deleteUser(t *testing.T, fx Fixture) {
 func pendingChangeEnds(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	for name, end := range map[string]func(int64) error{
-		"password": func(id int64) error { return db.ChangePassword(ctx, id, "other-hash") },
+		"password": func(id int64) error { return db.ChangePassword(ctx, id, "other-hash", passwordOf(t, db, id)) },
 		"sessions": func(id int64) error { return db.RevokeUserRefreshTokens(ctx, id) },
 		"roles": func(id int64) error {
 			_, err := db.ApplyRoleChange(ctx, store.RoleChange{UserID: id, Role: "editor", Allowed: []string{"editor"}, Actor: "test"})

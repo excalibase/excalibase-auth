@@ -48,6 +48,15 @@ func TestIntegration_MySQLStoreKeepsTheStoreContract(t *testing.T) {
 	root := server.Root(t)
 	storetest.Run(t, storetest.Fixture{
 		Store: db,
+		SlowSessionEnding: func(t *testing.T) func() {
+			exec := func(statement string) {
+				if _, err := root.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("CREATE TRIGGER `auth`.slow_ending AFTER UPDATE ON `auth`.`refresh_tokens` FOR EACH ROW DO SLEEP(1)")
+			return func() { exec("DROP TRIGGER `auth`.slow_ending") }
+		},
 		Grandfather: func(t *testing.T, email string) {
 			if _, err := root.Exec("UPDATE `auth`.`users` SET email_verified = TRUE WHERE email = ?", email); err != nil {
 				t.Fatal(err)

@@ -34,6 +34,8 @@ type Fixture struct {
 	Reference func(t *testing.T, id int64)
 	// Backdate makes the account, its last sign-in and its refresh tokens age old.
 	Backdate func(t *testing.T, id int64, age time.Duration)
+	// SlowSessionEnding makes revoking sessions take a second until stop is called.
+	SlowSessionEnding func(t *testing.T) (stop func())
 }
 
 var sequence atomic.Int64

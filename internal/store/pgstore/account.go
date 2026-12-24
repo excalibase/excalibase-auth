@@ -82,18 +82,21 @@ func jsonText(document []byte) *string {
 	return &text
 }
 
-func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash string) error {
+func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, "UPDATE auth.users SET password = $2, updated_at = NOW() WHERE id = $1", userID, passwordHash)
-	if err != nil {
-		return err
+	var current string
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(password, '') FROM auth.users WHERE id = $1 FOR UPDATE", userID).Scan(&current); err != nil {
+		return notFound(err)
 	}
-	if tag.RowsAffected() == 0 {
-		return store.ErrNotFound
+	if current != checkedHash {
+		return store.ErrPasswordChanged
+	}
+	if _, err := tx.Exec(ctx, "UPDATE auth.users SET password = $2, updated_at = NOW() WHERE id = $1", userID, passwordHash); err != nil {
+		return err
 	}
 	if err := endSessionsAndLinks(ctx, tx, userID); err != nil {
 		return err

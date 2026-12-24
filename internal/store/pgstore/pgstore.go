@@ -244,12 +244,31 @@ func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (d
 	return after, nil
 }
 
+// InsertRefreshToken holds the account's row while it writes, so a new
+// password either sees this session and ends it, or is seen here first.
 func (s *Store) InsertRefreshToken(ctx context.Context, hash string, userID int64, session store.RefreshSession) error {
-	_, err := s.pool.Exec(ctx, insertRefreshToken,
+	tag, err := s.pool.Exec(ctx, insertSessionToken,
 		hash, session.FamilyID, userID, session.Expiry, authTime(session), store.LevelOf(session.AAL), store.JoinAMR(session.AMR),
+		session.PasswordHash,
 	)
-	return err
+	switch {
+	case err != nil || tag.RowsAffected() > 0:
+		return err
+	case session.PasswordHash != "":
+		return store.ErrPasswordChanged
+	}
+	return store.ErrNotFound
 }
+
+const insertSessionToken = `INSERT INTO auth.refresh_tokens (token_hash, family_id, user_id, expiry_date, last_auth_at, aal, amr, created_at, revoked)
+	SELECT $1, $2, u.id, $4, $5, $6, $7, NOW(), false FROM auth.users u
+	WHERE u.id = $3 AND ($8 = '' OR u.password = $8)
+	FOR SHARE OF u`
+
+// holdAccountOfToken makes a new password wait for the rotation, and the
+// rotation for a new password, before either touches the sessions.
+const holdAccountOfToken = `SELECT 1 FROM auth.users u JOIN auth.refresh_tokens t ON t.user_id = u.id
+	WHERE t.token_hash = $1 FOR SHARE OF u`
 
 const insertRefreshToken = `INSERT INTO auth.refresh_tokens (token_hash, family_id, user_id, expiry_date, last_auth_at, aal, amr, created_at, revoked)
 	VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), false)`
@@ -289,6 +308,9 @@ func (s *Store) rotate(ctx context.Context, presented, successor string, shape f
 		return store.Account{}, store.RefreshSession{}, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, holdAccountOfToken, presented); err != nil {
+		return store.Account{}, store.RefreshSession{}, err
+	}
 
 	var (
 		userID   int64

@@ -524,7 +524,9 @@ func (h *AuthHandler) exchangePassword(r *http.Request, projectID, email, passwo
 
 	_ = db.TouchLastLogin(r.Context(), user.ID)
 
-	resp, err := h.generateAuthResponse(r, projectID, userInfoOf(user), roles, user.EmailVerified, methodPassword)
+	session := h.newRefreshSession(methodPassword)
+	session.PasswordHash = user.PasswordHash
+	resp, err := h.startSession(r, projectID, userInfoOf(user), roles, user.EmailVerified, session)
 	if err != nil {
 		status, failure := sessionFailure(err)
 		return nil, status, failure
@@ -781,6 +783,8 @@ func sessionFailure(err error) (int, error) {
 		return http.StatusServiceUnavailable, errSettingsUnavailable
 	case errors.Is(err, errSignupDenied):
 		return http.StatusForbidden, errSignupDenied
+	case errors.Is(err, store.ErrPasswordChanged):
+		return http.StatusUnauthorized, errInvalidCredentials
 	}
 	return storeFailure(err, http.StatusInternalServerError, errTokenGeneration)
 }

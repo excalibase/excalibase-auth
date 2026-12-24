@@ -84,11 +84,14 @@ func jsonText(document []byte) any {
 	return string(document)
 }
 
-func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash string) error {
+func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var id int64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Scan(&id); err != nil {
+		var current string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(password, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&current); err != nil {
 			return notFound(err)
+		}
+		if current != checkedHash {
+			return store.ErrPasswordChanged
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?",
 			passwordHash, userID); err != nil {
