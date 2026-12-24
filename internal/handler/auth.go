@@ -263,7 +263,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// the route registration site (instead of inside apikey.go) makes the
 		// auth requirement impossible to forget.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveKey)
 			r.Route("/api-keys", h.APIKeyRoutes)
 		})
 
@@ -271,7 +271,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// or the project's secret-key token, checked here at registration.
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
-			r.Use(requireUserManager)
+			r.Use(requireUserManager, h.requireLiveKey)
 			r.Route("/users", h.UserRoutes)
 		})
 	})
@@ -584,6 +584,12 @@ func (h *AuthHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	// /validate becomes a cross-project oracle.
 	if claims.ProjectID != projectKey(r) {
 		writeJSON(w, map[string]interface{}{"valid": false, "error": "token project mismatch"})
+		return
+	}
+
+	// An unreadable key table is not a revoke: the token is judged by its signature (EXC-1221).
+	if revoked, err := h.keyRevoked(r, claims); err == nil && revoked {
+		writeJSON(w, map[string]interface{}{"valid": false, "error": "api key revoked"})
 		return
 	}
 

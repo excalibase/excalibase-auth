@@ -654,6 +654,12 @@ func (s *Store) APIKeyByHash(ctx context.Context, hash string) (store.APIKey, er
 	return key, nil
 }
 
+func (s *Store) APIKeyRevoked(ctx context.Context, id int64) (bool, error) {
+	var revoked bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND revoked_at IS NOT NULL)", id).Scan(&revoked)
+	return revoked, err
+}
+
 func (s *Store) TouchAPIKey(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, "UPDATE api_keys SET last_used_at = NOW(6) WHERE id = ?", id)
 	return err

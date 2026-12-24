@@ -504,6 +504,11 @@ func runAPIKeys(t *testing.T, fx Fixture) {
 	if _, _, err := db.CreateAPIKey(ctx, hash(t), "p", "neither", ""); err == nil {
 		t.Fatal("an unknown key type was stored")
 	}
+	for _, key := range []int64{id, newer, newer + 1000} {
+		if revoked, err := db.APIKeyRevoked(ctx, key); err != nil || revoked {
+			t.Fatalf("revoked(%d) = %v %v, want false for a key standing or not there", key, revoked, err)
+		}
+	}
 	if revoked, err := db.RevokeAPIKey(ctx, id); err != nil || !revoked {
 		t.Fatalf("revoke: %v %v", revoked, err)
 	}
@@ -512,6 +517,9 @@ func runAPIKeys(t *testing.T, fx Fixture) {
 	}
 	if _, err := db.APIKeyByHash(ctx, keyHash); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("revoked key found: %v", err)
+	}
+	if revoked, err := db.APIKeyRevoked(ctx, id); err != nil || !revoked {
+		t.Fatalf("a revoked key does not read revoked: %v %v", revoked, err)
 	}
 	for _, row := range mustList(t, db) {
 		if row.ID == id {

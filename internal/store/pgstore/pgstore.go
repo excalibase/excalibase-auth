@@ -481,6 +481,12 @@ func (s *Store) APIKeyByHash(ctx context.Context, hash string) (store.APIKey, er
 	return key, notFound(err)
 }
 
+func (s *Store) APIKeyRevoked(ctx context.Context, id int64) (bool, error) {
+	var revoked bool
+	err := s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM auth.api_keys WHERE id = $1 AND revoked_at IS NOT NULL)", id).Scan(&revoked)
+	return revoked, err
+}
+
 func (s *Store) TouchAPIKey(ctx context.Context, id int64) error {
 	_, err := s.pool.Exec(ctx, "UPDATE auth.api_keys SET last_used_at = NOW() WHERE id = $1", id)
 	return err

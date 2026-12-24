@@ -466,6 +466,9 @@ type Store interface {
 	RevokeAPIKey(ctx context.Context, id int64) (bool, error)
 	APIKeyByHash(ctx context.Context, hash string) (APIKey, error)
 	TouchAPIKey(ctx context.Context, id int64) error
+	// APIKeyRevoked reports whether the key is on record as revoked. A key that
+	// is not there at all (a database being restored) is not.
+	APIKeyRevoked(ctx context.Context, id int64) (bool, error)
 
 	Close()
 }
