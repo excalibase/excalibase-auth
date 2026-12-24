@@ -25,11 +25,20 @@ func (h *AuthHandler) APIKeyRoutes(r chi.Router) {
 	r.Delete("/{id}", h.RevokeAPIKey)
 }
 
-// canManageAPIKeys reports whether the token may manage the project's api keys:
-// the project's own secret-key session, or the short key-admin token the
-// control plane signs for a developer. Signup is open, so an end user's
-// "authenticated" token must never reach a service key.
-func canManageAPIKeys(claims *auth.Claims, projectID string) bool {
+// keysChangedInStudio is what anyone but Studio hears on making or ending a key.
+const keysChangedInStudio = "API keys are created and revoked in Studio."
+
+// canChangeAPIKeys reports whether the token may make or end a key: only the
+// short key-admin token the control plane signs for a developer. A secret key
+// lives on servers, and one that leaks must not make keys of its own or end
+// the project's.
+func canChangeAPIKeys(claims *auth.Claims, projectID string) bool {
+	return claims.TokenUse == auth.TokenUseKeyAdmin && isPlatformTokenFor(claims, projectID)
+}
+
+// canListAPIKeys adds the project's own secret-key session. Signup is open, so
+// an end user's "authenticated" token reaches none of the key routes.
+func canListAPIKeys(claims *auth.Claims, projectID string) bool {
 	if claims.TokenUse == auth.TokenUseKeyAdmin {
 		return isPlatformTokenFor(claims, projectID)
 	}
@@ -59,8 +68,8 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeProjectNotFound(w)
 		return
 	}
-	if !canManageAPIKeys(claims, projectID) {
-		httpError(w, "insufficient scope to manage api keys", http.StatusForbidden)
+	if !canChangeAPIKeys(claims, projectID) {
+		httpError(w, keysChangedInStudio, http.StatusForbidden)
 		return
 	}
 
@@ -116,7 +125,7 @@ func (h *AuthHandler) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 		writeProjectNotFound(w)
 		return
 	}
-	if !canManageAPIKeys(claims, projectID) {
+	if !canListAPIKeys(claims, projectID) {
 		httpError(w, "insufficient scope to manage api keys", http.StatusForbidden)
 		return
 	}
@@ -162,8 +171,8 @@ func (h *AuthHandler) RevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeProjectNotFound(w)
 		return
 	}
-	if !canManageAPIKeys(claims, projectID) {
-		httpError(w, "insufficient scope to manage api keys", http.StatusForbidden)
+	if !canChangeAPIKeys(claims, projectID) {
+		httpError(w, keysChangedInStudio, http.StatusForbidden)
 		return
 	}
 

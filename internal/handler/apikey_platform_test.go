@@ -59,6 +59,12 @@ func validKeyAdmin(projectID string) keyAdminToken {
 	return keyAdminToken{projectID: projectID, audience: auth.KeyAdminAudience(projectID), tokenUse: auth.TokenUseKeyAdmin, lifetime: time.Minute}
 }
 
+// studioToken is what Studio signs to manage the test project's keys.
+func studioToken(t *testing.T, fx *integrationFixture) string {
+	t.Helper()
+	return signKeyAdmin(t, fx.signingKey, validKeyAdmin("test-project"))
+}
+
 var keyRoutes = []struct{ method, path, body string }{
 	{"POST", "/auth/test-org/test-project/api-keys/", `{"name":"web","keyType":"publishable"}`},
 	{"GET", "/auth/test-org/test-project/api-keys/", ""},
@@ -109,16 +115,6 @@ func TestAPIKey_PlatformKeyAdminTokenIsRefusedWhenMisshapen(t *testing.T) {
 			if code != want {
 				t.Errorf("%s: %s %s got %d, want %d", name, keyRoutes[i].method, keyRoutes[i].path, code, want)
 			}
-		}
-	}
-}
-
-// Holders of a secret key keep managing keys as before.
-func TestAPIKey_ServiceScopeAccessTokenStillManagesKeys(t *testing.T) {
-	r, _, svc := setupPlatformKeyRouter(t)
-	for i, code := range callKeyRoutes(t, r, mintToken(t, svc, "test-project", "service")) {
-		if code != 503 {
-			t.Errorf("%s %s: got %d, want 503", keyRoutes[i].method, keyRoutes[i].path, code)
 		}
 	}
 }

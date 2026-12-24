@@ -398,7 +398,7 @@ func TestIntegration_APIKeyCRUD_InvalidKeyType(t *testing.T) {
 	defer cleanup()
 	srv := fx.srv
 
-	operatorToken := operatorJWT(t, fx)
+	operatorToken := studioToken(t, fx)
 
 	body, _ := json.Marshal(map[string]string{"name": "bad", "keyType": "admin"})
 	req, _ := http.NewRequest("POST", srv.URL+"/auth/test-org/test-project/api-keys/", bytes.NewReader(body))
@@ -419,7 +419,7 @@ func TestIntegration_APIKeyCRUD_ListShape(t *testing.T) {
 	defer cleanup()
 	srv := fx.srv
 
-	operatorToken := operatorJWT(t, fx)
+	operatorToken := studioToken(t, fx)
 
 	// Create two keys (publishable + secret) so we can verify both types appear.
 	for _, kt := range []string{"publishable", "secret"} {
@@ -437,8 +437,8 @@ func TestIntegration_APIKeyCRUD_ListShape(t *testing.T) {
 	var listResp map[string]interface{}
 	decodeJSON(resp, &listResp)
 	keys := listResp["keys"].([]interface{})
-	if len(keys) != 3 {
-		t.Fatalf("expected 3 keys (operator + 2 created), got %d", len(keys))
+	if len(keys) != 2 {
+		t.Fatalf("expected the 2 created keys, got %d", len(keys))
 	}
 
 	// Every key must have id, keyPrefix, keyType, name, createdAt — never plaintext or hash.
@@ -469,7 +469,7 @@ func TestIntegration_APIKeyCRUD_RevokeIdempotent(t *testing.T) {
 	defer cleanup()
 	srv := fx.srv
 
-	operatorToken := operatorJWT(t, fx)
+	operatorToken := studioToken(t, fx)
 
 	// Create a key and capture its id
 	body, _ := json.Marshal(map[string]string{"name": "idem", "keyType": "publishable"})
@@ -550,7 +550,7 @@ func TestIntegration_APIKeyCRUDAndExchange(t *testing.T) {
 	defer cleanup()
 	srv := fx.srv
 
-	operatorToken := operatorJWT(t, fx)
+	operatorToken := studioToken(t, fx)
 
 	// 2. POST /api-keys returns plaintext once.
 	createBody, _ := json.Marshal(map[string]string{"name": "ci-key", "keyType": "publishable"})
@@ -581,8 +581,8 @@ func TestIntegration_APIKeyCRUDAndExchange(t *testing.T) {
 	var listResp map[string]interface{}
 	decodeJSON(resp, &listResp)
 	keys := listResp["keys"].([]interface{})
-	if len(keys) != 2 {
-		t.Fatalf("expected 2 keys (operator + created), got %d", len(keys))
+	if len(keys) != 1 {
+		t.Fatalf("expected the created key, got %d", len(keys))
 	}
 	first := keys[0].(map[string]interface{})
 	if _, present := first["plaintext"]; present {
