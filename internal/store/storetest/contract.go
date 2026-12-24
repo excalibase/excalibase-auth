@@ -38,6 +38,8 @@ type Fixture struct {
 	SlowSessionEnding func(t *testing.T) (stop func())
 	// HoldAccount holds the account's row in a transaction of its own until release.
 	HoldAccount func(t *testing.T, id int64) (release func())
+	// BreakAccountReads makes reading an account fail until restore is called.
+	BreakAccountReads func(t *testing.T) (restore func())
 	// SlowAccountWrite makes writing an account take a second until stop is called.
 	SlowAccountWrite func(t *testing.T) (stop func())
 }
