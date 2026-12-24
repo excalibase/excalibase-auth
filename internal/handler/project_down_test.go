@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/excalibase/auth/internal/auth"
+	"github.com/excalibase/auth/internal/cors"
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/projectid"
 	"github.com/excalibase/auth/internal/token"
@@ -42,6 +43,9 @@ func markedProject(t *testing.T, info, vault string) *httptest.Server {
 			if isInfo {
 				w.Header().Set("X-Excalibase-Project-Key", "p1")
 				w.Header().Set("X-Excalibase-Project-Org", "acme")
+				w.WriteHeader(http.StatusNotFound)
+				writeJSON(w, map[string]any{"corsAllowedOrigins": []string{customerOrigin}})
+				return
 			}
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -55,7 +59,8 @@ func markedProject(t *testing.T, info, vault string) *httptest.Server {
 	}
 	mgr := pool.NewManager(provisioning.URL, token.Literal("test-pat"), time.Hour)
 	h := NewAuthHandler(mgr, jwtSvc, 604800).WithProjectOrgs(mgr).
-		WithProjectResolver(projectid.New(provisioning.URL, token.Literal("test-pat"), time.Minute))
+		WithProjectResolver(projectid.New(provisioning.URL, token.Literal("test-pat"), time.Minute)).
+		WithCORS(nil, cors.NewProvisioningProvider(provisioning.URL, token.Literal("test-pat"), time.Minute))
 	r := chi.NewRouter()
 	r.Route("/auth", h.Routes)
 	srv := httptest.NewServer(r)
@@ -91,3 +96,52 @@ func TestAProjectThatIsDownIsUnavailableNotGone(t *testing.T) {
 		})
 	}
 }
+
+// A browser app on the customer's own address has to be able to read the 503,
+// so the marked answer brings the project's allowlist.
+func TestABrowserAppOfADownProjectCanReadTheAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, project, origin string
+		preflight, status      int
+		granted                string
+	}{
+		"the app's own origin": {"restoring", "p1", customerOrigin, 204, 503, customerOrigin},
+		"a stopped project":    {"unavailable", "p1", customerOrigin, 204, 503, customerOrigin},
+		"a foreign origin":     {"restoring", "p1", "https://elsewhere.example", 403, 503, ""},
+		"a suspended project":  {"", "p1", customerOrigin, 403, 404, ""},
+		"an unknown project":   {"restoring", "p-unknown", customerOrigin, 403, 404, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := markedProject(t, c.state, c.state)
+			ask := func(method string) *http.Response {
+				req, err := http.NewRequest(method, srv.URL+"/auth/acme/"+c.project+"/token",
+					strings.NewReader(`{"grant_type":"api_key","api_key":"esk_pub_live_x"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Origin", c.origin)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Access-Control-Request-Method", "POST")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				return resp
+			}
+			if got := ask(http.MethodOptions); got.StatusCode != c.preflight ||
+				got.Header.Get("Access-Control-Allow-Origin") != c.granted {
+				t.Fatalf("preflight %d %q", got.StatusCode, got.Header.Get("Access-Control-Allow-Origin"))
+			}
+			got := ask(http.MethodPost)
+			if got.StatusCode != c.status || got.Header.Get("Access-Control-Allow-Origin") != c.granted {
+				t.Fatalf("%d, allowed origin %q", got.StatusCode, got.Header.Get("Access-Control-Allow-Origin"))
+			}
+			if c.granted != "" && got.Header.Get("Access-Control-Expose-Headers") != "Retry-After" {
+				t.Fatalf("exposed headers %q", got.Header.Get("Access-Control-Expose-Headers"))
+			}
+		})
+	}
+}
+
+const customerOrigin = "https://app.customer.example"
