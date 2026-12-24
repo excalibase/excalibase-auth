@@ -230,7 +230,7 @@ func (m *Manager) createStoreOnce(ctx context.Context, orgSlug, projectID string
 		projectID, record.Host, record.Port, record.Username, record.Database)
 
 	fingerprint := record.fingerprint()
-	if existing, ok := m.refreshUnchanged(projectID, fingerprint); ok {
+	if existing, ok := m.keepUnchanged(ctx, projectID, record); ok {
 		return existing, false, nil
 	}
 

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strconv"
+	"strings"
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -34,6 +36,28 @@ const (
 // migrationsTable keeps the tracking table in the auth schema, so auth_admin
 // needs no access to public.
 const migrationsTable = "auth.schema_migrations"
+
+// LatestPostgres and LatestMySQL are the versions this build migrates to.
+func LatestPostgres() uint { return latest(postgresMigrations) }
+
+// LatestMySQL is LatestPostgres for the MySQL tree.
+func LatestMySQL() uint { return latest(mysqlMigrations) }
+
+// latest reads the highest number the file names of a tree start with.
+func latest(dir string) uint {
+	entries, err := migrationsFS.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var highest uint
+	for _, entry := range entries {
+		number, _, _ := strings.Cut(entry.Name(), "_")
+		if version, err := strconv.ParseUint(number, 10, 32); err == nil {
+			highest = max(highest, uint(version))
+		}
+	}
+	return highest
+}
 
 // Run applies all pending UP migrations over the tenant's own pool, so they
 // authenticate exactly as the pool does (client certificate included).

@@ -311,6 +311,9 @@ type AuditEvent struct {
 
 // Store is one project's end-user database.
 type Store interface {
+	// SchemaVersion is how far the sign-in tables have been migrated: 0 when
+	// there are none, and dirty when a migration stopped half way.
+	SchemaVersion(ctx context.Context) (version uint, dirty bool, err error)
 	// InsertUser creates an account with role 'user' unless the address is
 	// taken; created reports which.
 	InsertUser(ctx context.Context, email, passwordHash, fullName string) (id int64, created bool, err error)
