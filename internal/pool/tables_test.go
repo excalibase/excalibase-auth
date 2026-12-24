@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/store"
@@ -15,9 +16,17 @@ type versionedStore struct {
 	version uint
 	dirty   bool
 	err     error
+	reads   *int
+	during  func()
 }
 
 func (s versionedStore) SchemaVersion(context.Context) (uint, bool, error) {
+	if s.reads != nil {
+		*s.reads++
+	}
+	if s.during != nil {
+		s.during()
+	}
 	return s.version, s.dirty, s.err
 }
 
@@ -49,5 +58,35 @@ func TestAnUnchangedRecordKeepsTheStoreUnlessItsTablesAreBehind(t *testing.T) {
 				t.Fatalf("kept = %v, want %v", kept, c.kept)
 			}
 		})
+	}
+}
+
+// A read that keeps failing is not repeated by every request.
+func TestAFailedVersionReadIsNotRepeatedByTheNextRequest(t *testing.T) {
+	reads := 0
+	record := credentialRecord{Host: "h"}
+	mgr := NewManager("", nil, 0)
+	mgr.SetMigrator(func(context.Context, *pgxpool.Pool) error { return nil })
+	now := time.Now()
+	mgr.SetClock(func() time.Time { return now })
+	mgr.pools["proj"] = &poolEntry{store: versionedStore{err: errors.New("down"), reads: &reads}, fingerprint: record.fingerprint()}
+
+	mgr.keepUnchanged(context.Background(), "proj", record)
+	if age := now.Sub(mgr.pools["proj"].createdAt); age >= mgr.ttl || age < mgr.ttl-tablesRetry {
+		t.Fatalf("asks again after %v", mgr.ttl-age)
+	}
+}
+
+// A project evicted while its version was read is opened anew, failed read or not.
+func TestAStoreEvictedDuringAFailedReadIsNotHandedOut(t *testing.T) {
+	record := credentialRecord{Host: "h"}
+	mgr := NewManager("", nil, 0)
+	mgr.SetMigrator(func(context.Context, *pgxpool.Pool) error { return nil })
+	reads := 0
+	mgr.pools["proj"] = &poolEntry{store: versionedStore{err: errors.New("down"), reads: &reads,
+		during: func() { mgr.Evict("proj") }}, fingerprint: record.fingerprint()}
+
+	if _, kept := mgr.keepUnchanged(context.Background(), "proj", record); kept {
+		t.Fatal("kept a store that was evicted")
 	}
 }

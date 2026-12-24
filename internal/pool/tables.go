@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/store"
@@ -24,8 +25,9 @@ func (m *Manager) keepUnchanged(ctx context.Context, projectID string, record cr
 		defer cancel()
 		version, dirty, err := existing.SchemaVersion(ctx)
 		if err != nil {
-			// Not knowing is no reason to drop the store; the next request asks again.
-			return existing, true
+			// Not knowing is no reason to drop the store.
+			log.Printf("WARN: the version of the sign-in tables of %s could not be read: %v", projectID, err)
+			return m.askAgainSoon(projectID, fingerprint)
 		}
 		// A half-finished migration waits for a person.
 		if !dirty && version < latest {
@@ -34,6 +36,21 @@ func (m *Manager) keepUnchanged(ctx context.Context, projectID string, record cr
 		}
 	}
 	return m.refreshUnchanged(projectID, fingerprint)
+}
+
+// tablesRetry is how long after a failed version read the next one waits.
+const tablesRetry = 5 * time.Second
+
+// askAgainSoon keeps the store, when it is still held, and lets it age out in tablesRetry.
+func (m *Manager) askAgainSoon(projectID, fingerprint string) (store.Store, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.pools[projectID]
+	if !ok || existing.store == nil || existing.fingerprint != fingerprint {
+		return nil, false
+	}
+	existing.createdAt = m.now().Add(tablesRetry - m.ttl)
+	return existing.store, true
 }
 
 // latestVersion is what the engine's migrations reach, and whether this
