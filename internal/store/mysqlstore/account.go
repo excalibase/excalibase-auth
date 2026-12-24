@@ -84,11 +84,14 @@ func jsonText(document []byte) any {
 	return string(document)
 }
 
-func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash string) error {
+func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var id int64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Scan(&id); err != nil {
+		var current string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(password, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&current); err != nil {
 			return notFound(err)
+		}
+		if current != checkedHash {
+			return store.ErrPasswordChanged
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?",
 			passwordHash, userID); err != nil {
@@ -103,10 +106,9 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash s
 }
 
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keep uuid.UUID) error {
-	_, err := s.db.ExecContext(ctx,
+	return s.endHeld(ctx, userID,
 		"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND family_id <> ? AND revoked = FALSE",
 		userID, keep.String())
-	return err
 }
 
 // referenced reads an app table's reference to a deleted account as ErrUserReferenced.

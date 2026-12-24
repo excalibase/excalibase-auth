@@ -127,10 +127,10 @@ func TestIntegration_AResetLinkLookedUpTwiceIsClaimedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
-	if err := passwordResetTokens.claim(ctx, db, found.RowID); err != nil {
-		t.Fatalf("first claim: %v", err)
+	if claimed, err := db.ResetPasswordByLink(ctx, found.RowID, found.UserID, "first"); err != nil || !claimed {
+		t.Fatalf("first claim: %v %v", claimed, err)
 	}
-	if err := passwordResetTokens.claim(ctx, db, found.RowID); err == nil {
-		t.Fatal("a consumed link was claimed a second time")
+	if claimed, err := db.ResetPasswordByLink(ctx, found.RowID, found.UserID, "second"); err != nil || claimed {
+		t.Fatalf("a consumed link was claimed a second time: %v %v", claimed, err)
 	}
 }

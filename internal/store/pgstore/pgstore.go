@@ -63,12 +63,18 @@ func (s *Store) InsertUser(ctx context.Context, email, passwordHash, fullName st
 
 func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx,
-		`UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW()
-		 WHERE email = $1 AND email_verified = false RETURNING id`,
-		email, passwordHash, fullName,
-	).Scan(&id)
-	return id, notFound(err)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx,
+			`UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW()
+			 WHERE email = $1 AND email_verified = false RETURNING id`,
+			email, passwordHash, fullName,
+		).Scan(&id); err != nil {
+			return notFound(err)
+		}
+		// With the password, so the old one's sessions never outlive it.
+		return endSessionsAndLinks(ctx, tx, id)
+	})
+	return id, err
 }
 
 func (s *Store) AccountByEmail(ctx context.Context, email string) (store.Account, error) {
@@ -99,19 +105,16 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64) error {
 	return err
 }
 
-func (s *Store) SetPassword(ctx context.Context, userID int64, passwordHash string) error {
-	_, err := s.pool.Exec(ctx,
-		"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID)
-	return err
+func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
+	var address string
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, err
 }
 
-func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-
+func markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword bool, replacement string) (string, error) {
 	var address string
 	if err := tx.QueryRow(ctx,
 		`UPDATE auth.users SET email_verified = true, email_verified_at = NOW(), updated_at = NOW(),
@@ -128,7 +131,59 @@ func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword boo
 	if _, err := tx.Exec(ctx, endChangesQuery, userID); err != nil {
 		return "", err
 	}
-	return address, tx.Commit(ctx)
+	return address, nil
+}
+
+func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
+	var address string
+	claimed, err := s.spendLink(ctx, store.EmailVerification, userID, rowID, func(tx pgx.Tx) (err error) {
+		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, claimed, err
+}
+
+func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
+	return s.spendLink(ctx, store.PasswordReset, userID, rowID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID); err != nil {
+			return err
+		}
+		return endSessionsAndLinks(ctx, tx, userID)
+	})
+}
+
+// spendLink consumes a link row and applies what it stands for, or neither.
+func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, userID, rowID int64, apply func(pgx.Tx) error) (bool, error) {
+	queries, err := queriesFor(kind)
+	if err != nil {
+		return false, err
+	}
+	claimed := false
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, holdAccount, userID); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, queries.consume, rowID)
+		if err != nil || tag.RowsAffected() != 1 {
+			return err
+		}
+		claimed = true
+		return apply(tx)
+	})
+	return claimed && err == nil, err
+}
+
+func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]domain.ManagedUser, error) {
@@ -198,12 +253,31 @@ func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (d
 	return after, nil
 }
 
+// InsertRefreshToken holds the account's row while it writes, so a new
+// password either sees this session and ends it, or is seen here first.
 func (s *Store) InsertRefreshToken(ctx context.Context, hash string, userID int64, session store.RefreshSession) error {
-	_, err := s.pool.Exec(ctx, insertRefreshToken,
+	tag, err := s.pool.Exec(ctx, insertSessionToken,
 		hash, session.FamilyID, userID, session.Expiry, authTime(session), store.LevelOf(session.AAL), store.JoinAMR(session.AMR),
+		session.PasswordHash,
 	)
-	return err
+	switch {
+	case err != nil || tag.RowsAffected() > 0:
+		return err
+	case session.PasswordHash != "":
+		return store.ErrPasswordChanged
+	}
+	return store.ErrNotFound
 }
+
+const insertSessionToken = `INSERT INTO auth.refresh_tokens (token_hash, family_id, user_id, expiry_date, last_auth_at, aal, amr, created_at, revoked)
+	SELECT $1, $2, u.id, $4, $5, $6, $7, NOW(), false FROM auth.users u
+	WHERE u.id = $3 AND ($8 = '' OR u.password = $8)
+	FOR SHARE OF u`
+
+// holdAccountOfToken makes a new password wait for the rotation, and the
+// rotation for a new password, before either touches the sessions.
+const holdAccountOfToken = `SELECT 1 FROM auth.users u JOIN auth.refresh_tokens t ON t.user_id = u.id
+	WHERE t.token_hash = $1 FOR SHARE OF u`
 
 const insertRefreshToken = `INSERT INTO auth.refresh_tokens (token_hash, family_id, user_id, expiry_date, last_auth_at, aal, amr, created_at, revoked)
 	VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), false)`
@@ -243,6 +317,9 @@ func (s *Store) rotate(ctx context.Context, presented, successor string, shape f
 		return store.Account{}, store.RefreshSession{}, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, holdAccountOfToken, presented); err != nil {
+		return store.Account{}, store.RefreshSession{}, err
+	}
 
 	var (
 		userID   int64
@@ -285,33 +362,47 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, notFound(err)
 }
 
-func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx,
-		"UPDATE auth.refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", familyID)
-	return err
+// Whatever ends a session holds its account's row first, as whatever saves one
+// does: a rotation under way finishes first and is ended with the rest.
+const (
+	holdAccount       = `SELECT 1 FROM auth.users WHERE id = $1 FOR NO KEY UPDATE`
+	holdFamilyAccount = `SELECT 1 FROM auth.users WHERE id IN (SELECT user_id FROM auth.refresh_tokens WHERE family_id = $1) FOR NO KEY UPDATE`
+	holdTokenAccount  = `SELECT 1 FROM auth.users WHERE id IN (SELECT user_id FROM auth.refresh_tokens WHERE token_hash = $1) FOR NO KEY UPDATE`
+)
+
+// endHeld runs one revoking statement with the account held.
+func (s *Store) endHeld(ctx context.Context, hold string, key any, revoke string, args ...any) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, hold, key); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, revoke, args...)
+		return err
+	})
 }
 
+func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
+	return s.endHeld(ctx, holdFamilyAccount, familyID,
+		"UPDATE auth.refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", familyID)
+}
+
+// RevokeRefreshToken ends the token's session: its successors, if it was
+// rotated meanwhile, go with it.
 func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
-	_, err := s.pool.Exec(ctx, "UPDATE auth.refresh_tokens SET revoked = true WHERE token_hash = $1", hash)
-	return err
+	return s.endHeld(ctx, holdTokenAccount, hash,
+		`UPDATE auth.refresh_tokens SET revoked = true
+		 WHERE family_id = (SELECT family_id FROM auth.refresh_tokens WHERE token_hash = $1) AND revoked = false`, hash)
 }
 
 // RevokeUserRefreshTokens also ends the links the account has in flight, which
 // a session it no longer holds may have started.
 func (s *Store) RevokeUserRefreshTokens(ctx context.Context, userID int64) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := endSessionsAndLinks(ctx, tx, userID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.inTx(ctx, func(tx pgx.Tx) error { return endSessionsAndLinks(ctx, tx, userID) })
 }
 
 func endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
 	for _, statement := range []string{
+		holdAccount,
 		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND revoked = false",
 		"DELETE FROM auth.flow_states WHERE link_user_id = $1",
 		"DELETE FROM auth.auth_codes WHERE user_id = $1 AND link_provider IS NOT NULL",
@@ -385,18 +476,6 @@ func (s *Store) LookupToken(ctx context.Context, kind store.TokenKind, hash stri
 	return found, notFound(err)
 }
 
-func (s *Store) ClaimToken(ctx context.Context, kind store.TokenKind, rowID int64) (bool, error) {
-	queries, err := queriesFor(kind)
-	if err != nil {
-		return false, err
-	}
-	tag, err := s.pool.Exec(ctx, queries.consume, rowID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
-}
-
 func (s *Store) CreateAPIKey(ctx context.Context, hash, prefix, keyType, name string) (int64, time.Time, error) {
 	var (
 		id        int64
@@ -453,6 +532,12 @@ func (s *Store) APIKeyByHash(ctx context.Context, hash string) (store.APIKey, er
 		hash,
 	).Scan(&key.ID, &key.Type, &key.CreatedBy)
 	return key, notFound(err)
+}
+
+func (s *Store) APIKeyRevoked(ctx context.Context, id int64) (bool, error) {
+	var revoked bool
+	err := s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM auth.api_keys WHERE id = $1 AND revoked_at IS NOT NULL)", id).Scan(&revoked)
+	return revoked, err
 }
 
 func (s *Store) TouchAPIKey(ctx context.Context, id int64) error {

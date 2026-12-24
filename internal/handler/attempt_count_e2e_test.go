@@ -77,8 +77,8 @@ func TestAddressAndClientBudgetsAreSeparate(t *testing.T) {
 	for range forgotPasswordLimit {
 		forgot("203.0.113.1", "ip|203.0.113.2")
 	}
-	if got := forgot("203.0.113.2", "someone@otp.test"); got != http.StatusOK {
-		t.Fatalf("got %d, want 200", got)
+	if got := forgot("203.0.113.2", "someone@otp.test"); got != pastBudget {
+		t.Fatalf("got %d, want 503 (past the budget)", got)
 	}
 }
 

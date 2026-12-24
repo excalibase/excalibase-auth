@@ -34,6 +34,12 @@ type Fixture struct {
 	Reference func(t *testing.T, id int64)
 	// Backdate makes the account, its last sign-in and its refresh tokens age old.
 	Backdate func(t *testing.T, id int64, age time.Duration)
+	// SlowSessionEnding makes revoking sessions take a second until stop is called.
+	SlowSessionEnding func(t *testing.T) (stop func())
+	// HoldAccount holds the account's row in a transaction of its own until release.
+	HoldAccount func(t *testing.T, id int64) (release func())
+	// SlowAccountWrite makes writing an account take a second until stop is called.
+	SlowAccountWrite func(t *testing.T) (stop func())
 }
 
 var sequence atomic.Int64
@@ -192,15 +198,35 @@ func runUsers(t *testing.T, fx Fixture) {
 		}
 	})
 
-	t.Run("a new password is stored", func(t *testing.T) {
+	t.Run("a reset link stores the password, once", func(t *testing.T) {
 		id, email := newUser(t, db, "password")
-		if err := db.SetPassword(ctx, id, "reset-hash"); err != nil {
+		first := hash(t)
+		if err := db.IssueToken(ctx, store.PasswordReset, id, first, time.Now().Add(time.Hour), false); err != nil {
 			t.Fatal(err)
 		}
-		if account, _ := db.AccountByEmail(ctx, email); account.PasswordHash != "reset-hash" {
+		link, err := db.LookupToken(ctx, store.PasswordReset, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for attempt, wanted := range []bool{true, false} {
+			claimed, err := db.ResetPasswordByLink(ctx, link.RowID, id, fmt.Sprintf("reset-hash-%d", attempt))
+			if err != nil || claimed != wanted {
+				t.Fatalf("attempt %d: %v %v", attempt, claimed, err)
+			}
+		}
+		if account, _ := db.AccountByEmail(ctx, email); account.PasswordHash != "reset-hash-0" {
 			t.Fatalf("password = %q", account.PasswordHash)
 		}
 	})
+}
+
+// spendLink spends a link the way its own route does.
+func spendLink(db store.Store, kind store.TokenKind, rowID, userID int64) (bool, error) {
+	if kind == store.PasswordReset {
+		return db.ResetPasswordByLink(context.Background(), rowID, userID, "spent-hash")
+	}
+	_, claimed, err := db.VerifyByLink(context.Background(), rowID, userID, true, "!marker")
+	return claimed, err
 }
 
 func runRefresh(t *testing.T, fx Fixture) {
@@ -367,10 +393,10 @@ func runSingleUse(t *testing.T, fx Fixture) {
 			if err != nil || newest.ConfirmsPassword {
 				t.Fatalf("newest = %+v %v", newest, err)
 			}
-			if claimed, err := db.ClaimToken(ctx, kind, newest.RowID); err != nil || !claimed {
+			if claimed, err := spendLink(db, kind, newest.RowID, id); err != nil || !claimed {
 				t.Fatalf("first claim: %v %v", claimed, err)
 			}
-			if claimed, err := db.ClaimToken(ctx, kind, newest.RowID); err != nil || claimed {
+			if claimed, err := spendLink(db, kind, newest.RowID, id); err != nil || claimed {
 				t.Fatalf("second claim: %v %v", claimed, err)
 			}
 			expired := hash(t)
@@ -484,6 +510,11 @@ func runAPIKeys(t *testing.T, fx Fixture) {
 	if _, _, err := db.CreateAPIKey(ctx, hash(t), "p", "neither", ""); err == nil {
 		t.Fatal("an unknown key type was stored")
 	}
+	for _, key := range []int64{id, newer, newer + 1000} {
+		if revoked, err := db.APIKeyRevoked(ctx, key); err != nil || revoked {
+			t.Fatalf("revoked(%d) = %v %v, want false for a key standing or not there", key, revoked, err)
+		}
+	}
 	if revoked, err := db.RevokeAPIKey(ctx, id); err != nil || !revoked {
 		t.Fatalf("revoke: %v %v", revoked, err)
 	}
@@ -492,6 +523,9 @@ func runAPIKeys(t *testing.T, fx Fixture) {
 	}
 	if _, err := db.APIKeyByHash(ctx, keyHash); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("revoked key found: %v", err)
+	}
+	if revoked, err := db.APIKeyRevoked(ctx, id); err != nil || !revoked {
+		t.Fatalf("a revoked key does not read revoked: %v %v", revoked, err)
 	}
 	for _, row := range mustList(t, db) {
 		if row.ID == id {

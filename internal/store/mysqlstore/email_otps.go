@@ -11,6 +11,10 @@ import (
 func (s *Store) SaveEmailOTP(ctx context.Context, otp store.EmailOTP, limits store.OTPLimits) (bool, error) {
 	var mailed bool
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// A link to an account: that account first, see lock_order_test.go.
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id = ? FOR SHARE", otp.LinkUserID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO email_otp_lock (id) VALUES (1) ON DUPLICATE KEY UPDATE id = id"); err != nil {
 			return err
 		}

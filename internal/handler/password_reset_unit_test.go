@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -18,6 +19,10 @@ import (
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 )
+
+// pastBudget is the answer of a request the throttle let through: this router's
+// project database cannot be asked.
+const pastBudget = http.StatusServiceUnavailable
 
 func forgotPasswordRouter(t *testing.T, trusted []*net.IPNet) *chi.Mux {
 	t.Helper()
@@ -48,8 +53,8 @@ func TestForgotPassword_IgnoresForwardedForFromUntrustedPeer(t *testing.T) {
 	r := forgotPasswordRouter(t, nil)
 	for i := 1; i <= forgotPasswordLimit; i++ {
 		address := fmt.Sprintf("victim%d@test.com", i)
-		if code := forgotFrom(r, "198.51.100.7:4000", fmt.Sprintf("203.0.113.%d", i), address); code != 200 {
-			t.Fatalf("attempt %d: got %d, want 200", i, code)
+		if code := forgotFrom(r, "198.51.100.7:4000", fmt.Sprintf("203.0.113.%d", i), address); code != pastBudget {
+			t.Fatalf("attempt %d: got %d, want 503", i, code)
 		}
 	}
 	if code := forgotFrom(r, "198.51.100.7:4000", "203.0.113.200", "another@test.com"); code != 429 {
@@ -63,12 +68,12 @@ func TestForgotPassword_HonoursForwardedForFromTrustedProxy(t *testing.T) {
 	r := forgotPasswordRouter(t, []*net.IPNet{proxy})
 	for i := 1; i <= forgotPasswordLimit; i++ {
 		address := fmt.Sprintf("user%d@test.com", i)
-		if code := forgotFrom(r, "10.1.2.3:4000", "203.0.113.5", address); code != 200 {
-			t.Fatalf("attempt %d: got %d, want 200", i, code)
+		if code := forgotFrom(r, "10.1.2.3:4000", "203.0.113.5", address); code != pastBudget {
+			t.Fatalf("attempt %d: got %d, want 503", i, code)
 		}
 	}
-	if code := forgotFrom(r, "10.1.2.3:4000", "203.0.113.6", "fresh@test.com"); code != 200 {
-		t.Errorf("a different client behind the same proxy: got %d, want 200", code)
+	if code := forgotFrom(r, "10.1.2.3:4000", "203.0.113.6", "fresh@test.com"); code != pastBudget {
+		t.Errorf("a different client behind the same proxy: got %d, want 503", code)
 	}
 	if code := forgotFrom(r, "10.1.2.3:4000", "203.0.113.5", "again@test.com"); code != 429 {
 		t.Errorf("the capped client behind the proxy: got %d, want 429", code)

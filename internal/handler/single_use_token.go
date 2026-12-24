@@ -40,32 +40,6 @@ func (s singleUseTokens) issue(ctx context.Context, db store.Store, userID int64
 	return plaintext, nil
 }
 
-// redeem validates a plaintext token and marks it consumed, returning the user
-// it belongs to. Returns errTokenNotRedeemable for unknown, expired, and
-// already-used tokens alike; of concurrent redeems only one consumes it.
-func (s singleUseTokens) redeem(ctx context.Context, db store.Store, plaintext string) (int64, error) {
-	found, err := s.lookup(ctx, db, plaintext)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.claim(ctx, db, found.RowID); err != nil {
-		return 0, err
-	}
-	return found.UserID, nil
-}
-
-// claim consumes a looked-up token row; it fails if another request already did.
-func (s singleUseTokens) claim(ctx context.Context, db store.Store, rowID int64) error {
-	claimed, err := db.ClaimToken(ctx, s.kind, rowID)
-	if store.IsOutage(err) {
-		return err
-	}
-	if err != nil || !claimed {
-		return errTokenNotRedeemable
-	}
-	return nil
-}
-
 // writeRedeemFailure answers an outage as 503; anything else means the link
 // cannot be used.
 func writeRedeemFailure(w http.ResponseWriter, err error) {

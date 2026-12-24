@@ -25,6 +25,10 @@ var ErrUnavailable = errors.New("project database unavailable")
 // ErrNoAccount means a live refresh token's account could not be read.
 var ErrNoAccount = errors.New("refresh token has no account")
 
+// ErrPasswordChanged means the account's password is no longer the one that
+// was checked, so nothing was written.
+var ErrPasswordChanged = errors.New("the password changed since it was checked")
+
 // ErrSignupsDisabled means the project takes no new accounts.
 var ErrSignupsDisabled = errors.New("new sign-ups are disabled")
 
@@ -83,6 +87,9 @@ type RefreshSession struct {
 	// that reached it, first factor first.
 	AAL int
 	AMR []string
+	// PasswordHash is the hash a sign-in checked. When set, the session is
+	// stored only while it is still the account's: ErrPasswordChanged otherwise.
+	PasswordHash string
 }
 
 // RefreshState is what a presented refresh token's row says about it.
@@ -312,7 +319,6 @@ type Store interface {
 	AccountByEmail(ctx context.Context, email string) (Account, error)
 	AccountByID(ctx context.Context, id int64) (Account, error)
 	TouchLastLogin(ctx context.Context, userID int64) error
-	SetPassword(ctx context.Context, userID int64, passwordHash string) error
 	// MarkVerified records the proof, revokes every refresh token and, unless
 	// keepPassword, replaces the password with replacement, all at once.
 	MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (email string, err error)
@@ -336,8 +342,12 @@ type Store interface {
 	// stores the new one. confirmsPassword applies to email verification only.
 	IssueToken(ctx context.Context, kind TokenKind, userID int64, hash string, expiresAt time.Time, confirmsPassword bool) error
 	LookupToken(ctx context.Context, kind TokenKind, hash string) (SingleUseToken, error)
-	// ClaimToken consumes a looked-up row; false when another request did.
-	ClaimToken(ctx context.Context, kind TokenKind, rowID int64) (bool, error)
+	// ResetPasswordByLink spends a reset link, stores the new hash and ends
+	// every session, all at once. false: another request spent the link.
+	ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error)
+	// VerifyByLink spends a verification link and does what MarkVerified does,
+	// all at once. claimed is false when another request spent the link.
+	VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (email string, claimed bool, err error)
 
 	// SignInWithIdentity finds or creates the account of a provider account in
 	// one transaction. ErrSignupsDisabled when it would create one and
@@ -390,8 +400,9 @@ type Store interface {
 	// when a merged object would pass the limit.
 	UpdateProfile(ctx context.Context, userID int64, change ProfileChange) (Profile, error)
 	// ChangePassword stores the hash, ends every session and link in flight and
-	// every unspent reset link, all at once.
-	ChangePassword(ctx context.Context, userID int64, passwordHash string) error
+	// every unspent reset link, all at once. It writes only while the account's
+	// hash is still checkedHash: ErrPasswordChanged otherwise.
+	ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error
 	// SaveEmailChange records a request within the limits and ends the
 	// account's earlier ones. Past the project's daily budget nothing is
 	// mailed; the link is not mailed when the address answers to another
@@ -463,6 +474,9 @@ type Store interface {
 	RevokeAPIKey(ctx context.Context, id int64) (bool, error)
 	APIKeyByHash(ctx context.Context, hash string) (APIKey, error)
 	TouchAPIKey(ctx context.Context, id int64) error
+	// APIKeyRevoked reports whether the key is on record as revoked. A key that
+	// is not there at all (a database being restored) is not.
+	APIKeyRevoked(ctx context.Context, id int64) (bool, error)
 
 	Close()
 }

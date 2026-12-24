@@ -94,6 +94,10 @@ func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash 
 	}
 	defer tx.Rollback(ctx)
 
+	// The account first: see lock_order_test.go.
+	if err := lockAccount(ctx, tx, userID); err != nil {
+		return store.ChangedEmail{}, err
+	}
 	var changed store.ChangedEmail
 	if err := tx.QueryRow(ctx,
 		`SELECT user_id, new_email FROM auth.email_change_tokens

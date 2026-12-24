@@ -263,7 +263,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// the route registration site (instead of inside apikey.go) makes the
 		// auth requirement impossible to forget.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveKey)
 			r.Route("/api-keys", h.APIKeyRoutes)
 		})
 
@@ -271,7 +271,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// or the project's secret-key token, checked here at registration.
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
-			r.Use(requireUserManager)
+			r.Use(requireUserManager, h.requireLiveKey)
 			r.Route("/users", h.UserRoutes)
 		})
 	})
@@ -455,9 +455,6 @@ func (h *AuthHandler) replaceUnverified(ctx context.Context, db store.Store, pro
 	if err != nil {
 		return
 	}
-	if err := db.RevokeUserRefreshTokens(ctx, userID); err != nil {
-		log.Printf("auth.register.revoke_failed project=%s userId=%d", safeLog(projectID), userID)
-	}
 	h.sendVerification(ctx, db, projectID, userID, req.Email, siteURL, true)
 }
 
@@ -524,7 +521,9 @@ func (h *AuthHandler) exchangePassword(r *http.Request, projectID, email, passwo
 
 	_ = db.TouchLastLogin(r.Context(), user.ID)
 
-	resp, err := h.generateAuthResponse(r, projectID, userInfoOf(user), roles, user.EmailVerified, methodPassword)
+	session := h.newRefreshSession(methodPassword)
+	session.PasswordHash = user.PasswordHash
+	resp, err := h.startSession(r, projectID, userInfoOf(user), roles, user.EmailVerified, session)
 	if err != nil {
 		status, failure := sessionFailure(err)
 		return nil, status, failure
@@ -584,6 +583,12 @@ func (h *AuthHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	// /validate becomes a cross-project oracle.
 	if claims.ProjectID != projectKey(r) {
 		writeJSON(w, map[string]interface{}{"valid": false, "error": "token project mismatch"})
+		return
+	}
+
+	// An unreadable key table is not a revoke: the token is judged by its signature (EXC-1221).
+	if revoked, err := h.keyRevoked(r, claims); err == nil && revoked {
+		writeJSON(w, map[string]interface{}{"valid": false, "error": "api key revoked"})
 		return
 	}
 
@@ -775,6 +780,8 @@ func sessionFailure(err error) (int, error) {
 		return http.StatusServiceUnavailable, errSettingsUnavailable
 	case errors.Is(err, errSignupDenied):
 		return http.StatusForbidden, errSignupDenied
+	case errors.Is(err, store.ErrPasswordChanged):
+		return http.StatusUnauthorized, errInvalidCredentials
 	}
 	return storeFailure(err, http.StatusInternalServerError, errTokenGeneration)
 }
