@@ -455,9 +455,6 @@ func (h *AuthHandler) replaceUnverified(ctx context.Context, db store.Store, pro
 	if err != nil {
 		return
 	}
-	if err := db.RevokeUserRefreshTokens(ctx, userID); err != nil {
-		log.Printf("auth.register.revoke_failed project=%s userId=%d", safeLog(projectID), userID)
-	}
 	h.sendVerification(ctx, db, projectID, userID, req.Email, siteURL, true)
 }
 

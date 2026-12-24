@@ -36,6 +36,10 @@ type Fixture struct {
 	Backdate func(t *testing.T, id int64, age time.Duration)
 	// SlowSessionEnding makes revoking sessions take a second until stop is called.
 	SlowSessionEnding func(t *testing.T) (stop func())
+	// HoldAccount holds the account's row in a transaction of its own until release.
+	HoldAccount func(t *testing.T, id int64) (release func())
+	// SlowAccountWrite makes writing an account take a second until stop is called.
+	SlowAccountWrite func(t *testing.T) (stop func())
 }
 
 var sequence atomic.Int64

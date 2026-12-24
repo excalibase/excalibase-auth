@@ -42,6 +42,26 @@ func TestIntegration_PostgresStoreKeepsTheStoreContract(t *testing.T) {
 	t.Cleanup(db.Close)
 	storetest.Run(t, storetest.Fixture{
 		Store: db,
+		HoldAccount: func(t *testing.T, id int64) func() {
+			tx, err := pool.Begin(ctx)
+			if err == nil {
+				_, err = tx.Exec(ctx, "SELECT 1 FROM auth.users WHERE id = $1 FOR SHARE", id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = tx.Rollback(ctx) }
+		},
+		SlowAccountWrite: func(t *testing.T) func() {
+			exec := func(statement string) {
+				if _, err := pool.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`CREATE FUNCTION auth.slow_account() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$`)
+			exec(`CREATE TRIGGER slow_account BEFORE UPDATE ON auth.users FOR EACH ROW EXECUTE FUNCTION auth.slow_account()`)
+			return func() { exec(`DROP FUNCTION auth.slow_account() CASCADE`) }
+		},
 		SlowSessionEnding: func(t *testing.T) func() {
 			exec := func(statement string) {
 				if _, err := pool.Exec(ctx, statement); err != nil {

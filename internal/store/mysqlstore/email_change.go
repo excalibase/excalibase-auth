@@ -75,6 +75,10 @@ func changeMail(ctx context.Context, tx *sql.Tx, change store.EmailChange, perPr
 func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
 	var changed store.ChangedEmail
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// The account first: see lock_order_test.go.
+		if err := lockAccount(ctx, tx, userID); err != nil {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx,
 			`SELECT user_id, new_email FROM email_change_tokens
 			 WHERE token_hash = ? AND user_id = ? AND consumed_at IS NULL AND expires_at > NOW(6) FOR UPDATE`,

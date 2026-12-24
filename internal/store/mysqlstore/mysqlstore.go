@@ -170,7 +170,11 @@ func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, full
 		_, err := tx.ExecContext(ctx,
 			"UPDATE users SET password = ?, full_name = ?, updated_at = NOW(6) WHERE id = ?",
 			passwordHash, fullName, id)
-		return err
+		if err != nil {
+			return err
+		}
+		// With the password, so the old one's sessions never outlive it.
+		return endSessionsAndLinks(ctx, tx, id)
 	})
 	return id, err
 }
@@ -247,7 +251,7 @@ func markVerified(ctx context.Context, tx *sql.Tx, userID int64, keepPassword bo
 
 func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
 	var address string
-	claimed, err := s.spendLink(ctx, store.EmailVerification, rowID, func(tx *sql.Tx) (err error) {
+	claimed, err := s.spendLink(ctx, store.EmailVerification, userID, rowID, func(tx *sql.Tx) (err error) {
 		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
 		return err
 	})
@@ -255,7 +259,7 @@ func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassw
 }
 
 func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
-	return s.spendLink(ctx, store.PasswordReset, rowID, func(tx *sql.Tx) error {
+	return s.spendLink(ctx, store.PasswordReset, userID, rowID, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?", passwordHash, userID); err != nil {
 			return err
@@ -265,13 +269,16 @@ func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, pa
 }
 
 // spendLink consumes a link row and applies what it stands for, or neither.
-func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, rowID int64, apply func(*sql.Tx) error) (bool, error) {
+func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, userID, rowID int64, apply func(*sql.Tx) error) (bool, error) {
 	queries, err := queriesFor(kind)
 	if err != nil {
 		return false, err
 	}
 	claimed := false
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, holdAccount, userID); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, queries.consume, rowID)
 		if err != nil {
 			return err

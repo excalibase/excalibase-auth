@@ -16,6 +16,10 @@ func (s *Store) SaveEmailOTP(ctx context.Context, otp store.EmailOTP, limits sto
 	}
 	defer tx.Rollback(ctx)
 
+	// A link to an account: that account first, see lock_order_test.go.
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM auth.users WHERE id = $1 FOR KEY SHARE", otp.LinkUserID); err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx,
 		"INSERT INTO auth.email_otp_lock (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id"); err != nil {
 		return false, err

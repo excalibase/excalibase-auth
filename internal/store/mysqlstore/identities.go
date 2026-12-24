@@ -102,6 +102,9 @@ func accountForAddress(ctx context.Context, tx *sql.Tx, email string) (int64, bo
 	return match.ID, match.Verified, err
 }
 
+const holdLinkedAccount = `SELECT id FROM users
+	WHERE id IN (SELECT user_id FROM identities WHERE provider = ? AND subject = ?) FOR UPDATE`
+
 const (
 	linkedAddressQuery = `SELECT u.id, u.enabled FROM identities i JOIN users u ON u.id = i.user_id
 		WHERE i.provider = ? AND i.subject = ?`
@@ -114,6 +117,10 @@ func linkedAddress(ctx context.Context, tx *sql.Tx, email string, forUpdate bool
 	match := store.AddressMatch{Exact: true, Verified: true}
 	query := linkedAddressQuery
 	if forUpdate {
+		// The account first, then its identity: see lock_order_test.go.
+		if _, err := tx.ExecContext(ctx, holdLinkedAccount, store.EmailProvider, store.AddressKey(email)); err != nil {
+			return match, false, err
+		}
 		query = linkedAddressLockedQuery
 	}
 	err := tx.QueryRowContext(ctx, query,

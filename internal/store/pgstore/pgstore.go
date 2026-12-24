@@ -63,12 +63,18 @@ func (s *Store) InsertUser(ctx context.Context, email, passwordHash, fullName st
 
 func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx,
-		`UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW()
-		 WHERE email = $1 AND email_verified = false RETURNING id`,
-		email, passwordHash, fullName,
-	).Scan(&id)
-	return id, notFound(err)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx,
+			`UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW()
+			 WHERE email = $1 AND email_verified = false RETURNING id`,
+			email, passwordHash, fullName,
+		).Scan(&id); err != nil {
+			return notFound(err)
+		}
+		// With the password, so the old one's sessions never outlive it.
+		return endSessionsAndLinks(ctx, tx, id)
+	})
+	return id, err
 }
 
 func (s *Store) AccountByEmail(ctx context.Context, email string) (store.Account, error) {
@@ -130,7 +136,7 @@ func markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword boo
 
 func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
 	var address string
-	claimed, err := s.spendLink(ctx, store.EmailVerification, rowID, func(tx pgx.Tx) (err error) {
+	claimed, err := s.spendLink(ctx, store.EmailVerification, userID, rowID, func(tx pgx.Tx) (err error) {
 		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
 		return err
 	})
@@ -138,7 +144,7 @@ func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassw
 }
 
 func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
-	return s.spendLink(ctx, store.PasswordReset, rowID, func(tx pgx.Tx) error {
+	return s.spendLink(ctx, store.PasswordReset, userID, rowID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID); err != nil {
 			return err
@@ -148,13 +154,16 @@ func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, pa
 }
 
 // spendLink consumes a link row and applies what it stands for, or neither.
-func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, rowID int64, apply func(pgx.Tx) error) (bool, error) {
+func (s *Store) spendLink(ctx context.Context, kind store.TokenKind, userID, rowID int64, apply func(pgx.Tx) error) (bool, error) {
 	queries, err := queriesFor(kind)
 	if err != nil {
 		return false, err
 	}
 	claimed := false
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, holdAccount, userID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, queries.consume, rowID)
 		if err != nil || tag.RowsAffected() != 1 {
 			return err
