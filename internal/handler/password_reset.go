@@ -158,7 +158,7 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	// Peeked, not consumed: an unknown link costs no hash, and a hash refused
 	// for capacity leaves the link usable.
 	if _, err := passwordResetTokens.peek(r.Context(), db, req.Token); err != nil {
-		httpError(w, errTokenNotRedeemable.Error(), 400)
+		writeRedeemFailure(w, err)
 		return
 	}
 	hash, err := h.hasher.Hash(r.Context(), req.NewPassword)
@@ -168,7 +168,7 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := passwordResetTokens.redeem(r.Context(), db, req.Token)
 	if err != nil {
-		httpError(w, errTokenNotRedeemable.Error(), 400)
+		writeRedeemFailure(w, err)
 		return
 	}
 

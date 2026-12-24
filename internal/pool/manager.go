@@ -18,6 +18,7 @@ import (
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 )
 
 type poolEntry struct {
@@ -94,6 +95,8 @@ type Manager struct {
 	mysqlMigrator   func(ctx context.Context, config *mysql.Config) error
 	mysqlOpener     func(config *mysql.Config) (store.Store, error)
 	sslMode         string
+	reachable       func(ctx context.Context, pool *pgxpool.Pool) bool
+	opening         singleflight.Group
 	now             func() time.Time // clock for the project-info cache
 	// evictions counts Evict and EvictAll calls: a read that began before one
 	// must not be cached after it (see evict.go).
@@ -138,6 +141,7 @@ func NewManager(provisioningURL string, tokens token.Source, ttl time.Duration) 
 		httpClient:      &http.Client{Timeout: 10 * time.Second},
 		poolCreator:     defaultPoolCreator,
 		mysqlOpener:     openMySQLStore,
+		reachable:       poolAnswers,
 		sslMode:         defaultTenantSSLMode,
 	}
 }
@@ -172,7 +176,7 @@ func (m *Manager) GetStore(ctx context.Context, orgSlug, projectID string) (stor
 		return entry.store, nil
 	}
 
-	opened, err := m.createStore(ctx, orgSlug, projectID)
+	opened, err := m.open(ctx, orgSlug, projectID)
 	if err != nil && ok && m.mayServeStale(projectID, entry, err) {
 		log.Printf("WARN: provisioning is unavailable; keeping the open store of %s (last read %s ago): %v", projectID, age.Round(time.Second), err)
 		return entry.store, nil
@@ -281,6 +285,12 @@ func (m *Manager) openPostgres(ctx context.Context, projectID string, record cre
 	if pool != nil && m.migrator != nil {
 		if err := m.migrator(ctx, pool); err != nil {
 			log.Printf("WARN: migration failed for %s: %v", projectID, err)
+			answers := func() bool { return m.reachable(ctx, pool) }
+			if outage := migrationOutage(projectID, err, answers); outage != nil {
+				// Close waits for borrowed connections.
+				go pool.Close()
+				return nil, outage
+			}
 		}
 	}
 	return pgstore.New(pool), nil
@@ -300,6 +310,10 @@ func (m *Manager) openMySQL(ctx context.Context, projectID string, record creden
 	if m.mysqlMigrator != nil {
 		if err := m.mysqlMigrator(ctx, config); err != nil {
 			log.Printf("WARN: migration failed for %s: %v", projectID, err)
+			answers := func() bool { return mysqlAnswers(ctx, config) }
+			if outage := migrationOutage(projectID, err, answers); outage != nil {
+				return nil, outage
+			}
 		}
 	}
 	opened, err := m.mysqlOpener(config)
