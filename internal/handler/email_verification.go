@@ -137,7 +137,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	redeemed, err := redeemVerification(r.Context(), db, plaintext)
 	if err != nil {
-		httpError(w, errTokenNotRedeemable.Error(), 400)
+		writeRedeemFailure(w, err)
 		return
 	}
 	address, err := markVerified(r.Context(), db, redeemed)

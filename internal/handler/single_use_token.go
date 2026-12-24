@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/excalibase/auth/internal/store"
@@ -56,10 +57,20 @@ func (s singleUseTokens) redeem(ctx context.Context, db store.Store, plaintext s
 // claim consumes a looked-up token row; it fails if another request already did.
 func (s singleUseTokens) claim(ctx context.Context, db store.Store, rowID int64) error {
 	claimed, err := db.ClaimToken(ctx, s.kind, rowID)
+	if store.IsOutage(err) {
+		return err
+	}
 	if err != nil || !claimed {
 		return errTokenNotRedeemable
 	}
 	return nil
+}
+
+// writeRedeemFailure answers an outage as 503; anything else means the link
+// cannot be used.
+func writeRedeemFailure(w http.ResponseWriter, err error) {
+	status, failure := storeFailure(err, http.StatusBadRequest, errTokenNotRedeemable)
+	httpError(w, failure.Error(), status)
 }
 
 // peek reports the user a live token belongs to without consuming it.
@@ -74,6 +85,9 @@ func (s singleUseTokens) lookup(ctx context.Context, db store.Store, plaintext s
 	}
 	hash := token.Hash(plaintext)
 	found, err := db.LookupToken(ctx, s.kind, hash)
+	if store.IsOutage(err) {
+		return store.SingleUseToken{}, err
+	}
 	if err != nil {
 		return store.SingleUseToken{}, errTokenNotRedeemable
 	}
