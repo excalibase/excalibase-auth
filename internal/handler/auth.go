@@ -822,10 +822,7 @@ func (h *AuthHandler) exchangeAPIKey(r *http.Request, projectID, apiKey string) 
 
 	key, err := db.APIKeyByHash(r.Context(), service.HashAPIKey(apiKey))
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, 401, errInvalidAPIKey
-		}
-		code, failure := storeFailure(err, 401, errInvalidAPIKey)
+		code, failure := storeRefusal(err, 401, errInvalidAPIKey)
 		return nil, code, failure
 	}
 	// A secret key owned by an end user predates operator-only key management

@@ -261,7 +261,8 @@ func (h *AuthHandler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	otp, err := h.redeemOTP(r.Context(), db, projectID, req)
 	if err != nil {
-		httpError(w, errTokenNotRedeemable.Error(), http.StatusBadRequest)
+		status, failure := storeRefusal(err, http.StatusBadRequest, errTokenNotRedeemable)
+		httpError(w, failure.Error(), status)
 		return
 	}
 	if otp.LinkUserID != 0 {

@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/excalibase/auth/internal/store"
@@ -24,12 +26,14 @@ func TestAnOutageIsNotReportedAsASpentLink(t *testing.T) {
 	if _, err := passwordResetTokens.peek(ctx, linkStore{lookupErr: store.ErrUnavailable}, "link"); !store.IsOutage(err) {
 		t.Fatalf("lookup down: %v", err)
 	}
-	for name, db := range map[string]linkStore{
-		"unknown link":   {lookupErr: store.ErrNotFound},
-		"refused lookup": {lookupErr: errors.New("refused")},
-	} {
-		if _, err := passwordResetTokens.peek(ctx, db, "link"); !errors.Is(err, errTokenNotRedeemable) {
-			t.Errorf("%s: %v", name, err)
-		}
+	if _, err := passwordResetTokens.peek(ctx, linkStore{lookupErr: store.ErrNotFound}, "link"); !errors.Is(err, errTokenNotRedeemable) {
+		t.Errorf("unknown link: %v", err)
+	}
+	// A lookup that failed says nothing about the link.
+	_, err := passwordResetTokens.peek(ctx, linkStore{lookupErr: errors.New("refused")}, "link")
+	answer := httptest.NewRecorder()
+	writeRedeemFailure(answer, err)
+	if answer.Code != http.StatusInternalServerError {
+		t.Errorf("failed lookup: %d %v", answer.Code, err)
 	}
 }

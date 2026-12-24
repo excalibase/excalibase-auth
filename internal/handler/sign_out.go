@@ -2,10 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/excalibase/auth/internal/domain"
 	"github.com/excalibase/auth/internal/middleware"
+	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/token"
 )
 
@@ -62,6 +64,10 @@ func (h *AuthHandler) logoutScoped(w http.ResponseWriter, r *http.Request, scope
 		err = db.RevokeUserRefreshTokens(r.Context(), userID)
 	} else {
 		state, lookupErr := db.RefreshTokenState(r.Context(), token.Hash(refreshToken))
+		if lookupErr != nil && !errors.Is(lookupErr, store.ErrNotFound) {
+			writeStoreOutageOr(w, lookupErr, "failed to log out")
+			return
+		}
 		if lookupErr != nil || state.Revoked || state.UserID != userID {
 			httpError(w, errInvalidRefreshToken.Error(), http.StatusBadRequest)
 			return

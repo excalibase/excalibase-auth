@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -19,6 +20,17 @@ func storeFailure(err error, status int, message error) (int, error) {
 	}
 	return status, message
 }
+
+// storeRefusal answers a secret looked up in the store: only a row that is not
+// there refuses it. Any other error says nothing about the secret.
+func storeRefusal(err error, status int, refusal error) (int, error) {
+	if errors.Is(err, store.ErrNotFound) {
+		return status, refusal
+	}
+	return storeFailure(err, http.StatusInternalServerError, errInternal)
+}
+
+var errInternal = errors.New("internal error")
 
 // writeStoreOutageOr answers an outage as 503 and any other store error as a 500 with msg.
 func writeStoreOutageOr(w http.ResponseWriter, err error, msg string) {

@@ -40,10 +40,12 @@ func (s singleUseTokens) issue(ctx context.Context, db store.Store, userID int64
 	return plaintext, nil
 }
 
-// writeRedeemFailure answers an outage as 503; anything else means the link
-// cannot be used.
+// writeRedeemFailure says the link cannot be used only when it is not there.
 func writeRedeemFailure(w http.ResponseWriter, err error) {
-	status, failure := storeFailure(err, http.StatusBadRequest, errTokenNotRedeemable)
+	status, failure := http.StatusBadRequest, errTokenNotRedeemable
+	if !errors.Is(err, errTokenNotRedeemable) {
+		status, failure = storeRefusal(err, status, failure)
+	}
 	httpError(w, failure.Error(), status)
 }
 
@@ -59,11 +61,11 @@ func (s singleUseTokens) lookup(ctx context.Context, db store.Store, plaintext s
 	}
 	hash := token.Hash(plaintext)
 	found, err := db.LookupToken(ctx, s.kind, hash)
-	if store.IsOutage(err) {
-		return store.SingleUseToken{}, err
+	if errors.Is(err, store.ErrNotFound) {
+		return store.SingleUseToken{}, errTokenNotRedeemable
 	}
 	if err != nil {
-		return store.SingleUseToken{}, errTokenNotRedeemable
+		return store.SingleUseToken{}, err
 	}
 	// The row was found by an equality match the database performed; repeat it
 	// in constant time so the decisive comparison carries no timing signal.
