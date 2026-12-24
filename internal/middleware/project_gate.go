@@ -3,9 +3,12 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -18,6 +21,16 @@ const unresolvedCtxKey ctxKey = iota + 100
 func serveUnresolved(next http.Handler, w http.ResponseWriter, r *http.Request) {
 	setRouteParam(r, projectIDParam, unresolvedKey)
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), unresolvedCtxKey, true)))
+}
+
+// writeProjectDown answers for a project that is there and cannot serve.
+func writeProjectDown(w http.ResponseWriter, down *projectstate.Down) {
+	w.Header().Set("Content-Type", "application/json")
+	if seconds := projectstate.RetrySeconds(down.Message()); seconds > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": down.Message(), "status": http.StatusServiceUnavailable})
 }
 
 // WriteProjectNotFound is the one answer for a project that is not there, whatever the reason: it does not
@@ -55,7 +68,8 @@ func RequireProject(orgs ProjectOrgs) func(http.Handler) http.Handler {
 // after it read the real org either way.
 func orgMatches(orgs ProjectOrgs, w http.ResponseWriter, r *http.Request) bool {
 	slug, found, err := orgs.OrgSlug(r.Context(), chi.URLParam(r, projectIDParam))
-	if err != nil {
+	var down *projectstate.Down
+	if err != nil && !errors.As(err, &down) {
 		log.Printf("project org lookup %q: %v", chi.URLParam(r, projectIDParam), err)
 		writeRetryLater(w, http.StatusServiceUnavailable, "project_lookup_unavailable", storeRetryAfterSeconds)
 		return false
@@ -63,6 +77,11 @@ func orgMatches(orgs ProjectOrgs, w http.ResponseWriter, r *http.Request) bool {
 	named := chi.URLParam(r, orgSlugParam)
 	if !found || (named != slug && named != chi.URLParam(r, projectIDParam)) {
 		WriteProjectNotFound(w)
+		return false
+	}
+	// Only after the org matched, so a wrong one learns no more than of any project.
+	if down != nil {
+		writeProjectDown(w, down)
 		return false
 	}
 	setRouteParam(r, orgSlugParam, slug)

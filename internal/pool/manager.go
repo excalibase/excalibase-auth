@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/store/mysqlstore"
 	"github.com/excalibase/auth/internal/store/pgstore"
@@ -378,6 +379,9 @@ func (m *Manager) fetchCredentials(ctx context.Context, orgSlug, projectID strin
 	}
 	defer resp.Body.Close()
 
+	if down, ok := projectstate.From(resp); ok {
+		return credentialRecord{}, down
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		return credentialRecord{}, fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
 	}
@@ -409,6 +413,10 @@ func (m *Manager) GetProjectInfo(ctx context.Context, projectID string) (Project
 // found; an info that names no org cannot be told, and is an error, never a guess.
 func (m *Manager) OrgSlug(ctx context.Context, projectID string) (string, bool, error) {
 	info, err := m.GetProjectInfo(ctx, projectID)
+	var down *projectstate.Down
+	if errors.As(err, &down) {
+		return down.Org, true, err
+	}
 	if errors.Is(err, ErrProjectNotFound) {
 		return "", false, nil
 	}
@@ -474,6 +482,9 @@ func (m *Manager) getJSON(ctx context.Context, url, what string, out any) error 
 		return transient(fmt.Errorf("%s request: %w", what, err))
 	}
 	defer resp.Body.Close()
+	if down, ok := projectstate.From(resp); ok {
+		return down
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("%w: %s returned 404", ErrProjectNotFound, what)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/oauth"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/excalibase/auth/internal/requestmetrics"
 	"github.com/excalibase/auth/internal/service"
 	"github.com/excalibase/auth/internal/store"
@@ -1100,7 +1101,7 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	if code == http.StatusServiceUnavailable {
-		setRetryAfter(w)
+		setRetryAfterFor(w, msg)
 	}
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1123,6 +1124,10 @@ func safeLog(s string) string {
 // without a database (EXC-426) gets one 404, so the answer does not say which
 // project ids exist; every other failure is the outage it looks like.
 func poolFailure(err error) (int, error) {
+	var down *projectstate.Down
+	if errors.As(err, &down) {
+		return http.StatusServiceUnavailable, errors.New(down.Message())
+	}
 	if errors.Is(err, pool.ErrProjectNotFound) || errors.Is(err, pool.ErrNoDatabase) ||
 		errors.Is(err, pool.ErrInvalidProjectID) {
 		return http.StatusNotFound, errProjectNotFound
