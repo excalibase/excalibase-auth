@@ -60,11 +60,11 @@ func changeMail(ctx context.Context, tx *sql.Tx, change store.EmailChange, perPr
 		sent int
 	)
 	err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?
+		"SELECT EXISTS (SELECT 1 FROM users WHERE "+sameAddress+` AND id <> ?
 		                AND ((email_verified AND email_verified_at IS NOT NULL) OR NOT enabled))
 		     OR EXISTS (SELECT 1 FROM identities WHERE provider = ? AND subject = ? AND user_id <> ?),
 		        (SELECT COUNT(*) FROM email_change_tokens WHERE mailed AND created_at > NOW(6) - INTERVAL 1 DAY)`,
-		change.NewEmail, change.UserID, store.EmailProvider, store.AddressKey(change.NewEmail), change.UserID).Scan(&held, &sent)
+		change.NewEmail, change.NewEmail, change.UserID, store.EmailProvider, store.AddressKey(change.NewEmail), change.UserID).Scan(&held, &sent)
 	if err != nil {
 		return store.EmailChangeMail{}, err
 	}
@@ -74,8 +74,14 @@ func changeMail(ctx context.Context, tx *sql.Tx, change store.EmailChange, perPr
 
 func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
 	var changed store.ChangedEmail
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		// The account first: see lock_order_test.go.
+	// The request's address never changes, so it may be read before anything is held.
+	var asked string
+	if err := s.db.QueryRowContext(ctx, "SELECT new_email FROM email_change_tokens WHERE token_hash = ? AND user_id = ?",
+		tokenHash, userID).Scan(&asked); err != nil {
+		return store.ChangedEmail{}, notFound(err)
+	}
+	err := s.inAddressTx(ctx, asked, func(tx *sql.Tx) error {
+		// The address first, then the account: see lock_order_test.go.
 		if err := lockAccount(ctx, tx, userID); err != nil {
 			return err
 		}

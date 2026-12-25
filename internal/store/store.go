@@ -74,6 +74,12 @@ type Account struct {
 	// IsGuest marks an account made with no address; it has the guest role
 	// until it proves an address or links a provider.
 	IsGuest bool
+	// Address is set by AccountByAddress: the stored spelling that matched,
+	// the account's own or a linked one, and the one mail goes to.
+	Address string
+	// SharedAddress is set by AccountByEmail: another account, older than the
+	// case rule, has the same address in another spelling.
+	SharedAddress bool
 }
 
 // RefreshSession is one login: every token rotated from it shares the family
@@ -191,6 +197,24 @@ func PickAddressMatch(matches []AddressMatch, none error) (AddressMatch, error) 
 	default:
 		return AddressMatch{}, ErrAmbiguousEmail
 	}
+}
+
+// SpelledAccount is an account whose address equals the one asked for,
+// ignoring the case of ASCII letters.
+type SpelledAccount struct {
+	Account Account
+	Exact   bool
+}
+
+// PickSpelled takes the exact match, else the only one; matches come exact
+// first. Two without an exact one are answered like an unknown address.
+func PickSpelled(matches []SpelledAccount) (Account, error) {
+	if len(matches) == 0 || (len(matches) > 1 && !matches[0].Exact) {
+		return Account{}, ErrNotFound
+	}
+	account := matches[0].Account
+	account.SharedAddress = len(matches) > 1
+	return account, nil
 }
 
 // IdentityOutcome says how a provider sign-in reached its account.
@@ -318,7 +342,7 @@ type Store interface {
 	// taken; created reports which.
 	InsertUser(ctx context.Context, email, passwordHash, fullName string) (id int64, created bool, err error)
 	// ReplaceUnverified sets a new password and name on an unverified account.
-	ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, error)
+	ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (id int64, address string, err error)
 	AccountByEmail(ctx context.Context, email string) (Account, error)
 	AccountByID(ctx context.Context, id int64) (Account, error)
 	TouchLastLogin(ctx context.Context, userID int64) error
@@ -336,6 +360,9 @@ type Store interface {
 	// the account first; its error rolls everything back. ErrNotFound means
 	// the token is unknown, expired or already used.
 	RotateRefreshToken(ctx context.Context, presented, successor string, accept func(Account) error) (Account, RefreshSession, error)
+	// LiveSuccessor is the session of a token that a rotation made less than
+	// within ago and that is still live; ErrNotFound otherwise.
+	LiveSuccessor(ctx context.Context, hash string, within time.Duration) (userID int64, session RefreshSession, err error)
 	RefreshTokenState(ctx context.Context, hash string) (RefreshState, error)
 	RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, hash string) error

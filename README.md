@@ -32,7 +32,7 @@ Excalibase Auth is the **multi-tenant end-user authentication service** of [Exca
 - **Dynamic pool management**: Per-project PostgreSQL connection pools, cached with TTL, auto-refreshed on credential rotation
 - **JWT (ECDSA ES256)**: Signing key fetched from provisioning vault at startup; tokens carry `userId`, `projectId`, `role` claims
 - **Automatic migrations**: Embedded SQL migrations via [golang-migrate](https://github.com/golang-migrate/migrate) run on first connection per project
-- **Refresh token rotation**: Old refresh tokens are revoked on use (single-use pattern)
+- **Refresh token rotation**: a refresh token is revoked on use; repeating it within 10 seconds answers the same successor, and any later reuse ends the session
 - **Lightweight**: Single static Go binary (~15MB), 64MB memory baseline
 
 ## API Endpoints
@@ -91,6 +91,8 @@ curl -X POST http://localhost:24000/auth/my-org/my-project/register \
 ```
 
 The password must be at least 8 characters, at most 256 bytes and not only whitespace; a breach answers 400 naming the rule.
+
+Capital letters do not make another address, at sign-up or at any sign-in: only `A`-`Z` are folded, so an accent or a look-alike letter still makes a different address. Mail goes to the address as it was stored. Where two accounts made earlier differ only in capitals, each is reached by its exact spelling and any other spelling is answered like an unknown address. Wrong-password locks and mail limits count all spellings together.
 
 When the project requires email verification, no session is returned and the verification link is mailed. A new address and one that already has an account get the same `201 {"emailVerificationRequired": true, "message": ..., "user": {"email", "fullName"}}`. A verified account gets no mail. An account nobody has verified yet takes the new sign-up's name, keeps neither sign-up's password and gets a fresh link that works like a resend link (at most 3 such mails per address per hour). For app builders: after a second sign-up the password is chosen through the mail, so until then signing in answers `401`; point the user to their inbox or to `/forgot-password`. When verification is not required, sign-up signs the user in directly and sends no verification mail, so a taken address answers `409` (it cannot be hidden without breaking that flow). On a project that requires verification, an unverified account can neither sign in nor refresh (`403 email_not_verified`).
 

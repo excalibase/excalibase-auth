@@ -189,7 +189,7 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 
 	// The client first, then the address. Keys are hashes, so no address is held
 	// in process memory by the limiter.
-	if !h.resendClientThrottle.Allow(h.clientKey(r, projectID)) || !h.resendThrottle.Allow(token.Hash(projectID+"|"+req.Email)) {
+	if !h.resendClientThrottle.Allow(h.clientKey(r, projectID)) || !h.resendThrottle.Allow(token.Hash(projectID+"|"+store.AddressKey(req.Email))) {
 		httpError(w, errTooManyRequests.Error(), 429)
 		return
 	}
@@ -206,7 +206,7 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 	}
 	if db != nil && !account.EmailVerified {
 		h.afterAnswer(r.Context(), func(ctx context.Context) {
-			h.sendVerification(ctx, db, projectID, account.ID, req.Email, h.siteURLFor(ctx, projectID), false)
+			h.sendVerification(ctx, db, projectID, account.ID, account.Email, h.siteURLFor(ctx, projectID), false)
 		})
 	}
 	writeJSON(w, map[string]interface{}{"message": verificationSentMessage})

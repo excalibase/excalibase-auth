@@ -20,7 +20,7 @@ func (s *Store) LinkableAccount(ctx context.Context, userID int64) error {
 
 func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (store.LinkResult, error) {
 	var result store.LinkResult
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inAddressTx(ctx, claim.Email, func(tx *sql.Tx) error {
 		guest, err := linkTargetGuest(tx.QueryRowContext(ctx, linkTargetLockedQuery, userID))
 		if err != nil {
 			return err
@@ -126,7 +126,7 @@ func claimAddress(ctx context.Context, tx *sql.Tx, userID int64, email string) (
 func addressHolders(ctx context.Context, tx *sql.Tx, userID int64, email string) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, (email_verified AND email_verified_at IS NOT NULL) OR NOT enabled FROM users
-		 WHERE LOWER(email) = LOWER(?) FOR UPDATE`, email)
+		 WHERE `+sameAddress+` FOR UPDATE`, email, email)
 	if err != nil {
 		return nil, err
 	}

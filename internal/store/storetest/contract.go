@@ -78,6 +78,7 @@ func acceptAll(store.Account) error { return nil }
 // Run runs the whole contract against the fixture.
 func Run(t *testing.T, fx Fixture) {
 	t.Run("users", func(t *testing.T) { runUsers(t, fx) })
+	t.Run("address case", func(t *testing.T) { runAddressCase(t, fx) })
 	t.Run("refresh tokens", func(t *testing.T) { runRefresh(t, fx) })
 	t.Run("single-use tokens", func(t *testing.T) { runSingleUse(t, fx) })
 	t.Run("roles", func(t *testing.T) { runRoles(t, fx) })
@@ -96,21 +97,6 @@ func runUsers(t *testing.T, fx Fixture) {
 	ctx := context.Background()
 	db := fx.Store
 
-	t.Run("an address is taken once, and its case makes a different address", func(t *testing.T) {
-		id, email := newUser(t, db, "Case")
-		again, created, err := db.InsertUser(ctx, email, "other", "Other")
-		if err != nil || created || again != 0 {
-			t.Fatalf("taken address: id=%d created=%v err=%v", again, created, err)
-		}
-		upper, created, err := db.InsertUser(ctx, strings.ToUpper(email), "h", "U")
-		if err != nil || !created || upper == id {
-			t.Fatalf("differently cased address: id=%d created=%v err=%v", upper, created, err)
-		}
-		if account, err := db.AccountByEmail(ctx, strings.ToUpper(email)); err != nil || account.ID != upper {
-			t.Fatalf("lookup is case-sensitive: %+v %v", account, err)
-		}
-	})
-
 	t.Run("trailing spaces make a different address, as on Postgres", func(t *testing.T) {
 		id, email := newUser(t, db, "pad")
 		padded, created, err := db.InsertUser(ctx, email+" ", "h", "Padded")
@@ -120,7 +106,7 @@ func runUsers(t *testing.T, fx Fixture) {
 		if account, err := db.AccountByEmail(ctx, email+"  "); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a differently padded address found %+v %v", account, err)
 		}
-		if replaced, err := db.ReplaceUnverified(ctx, email+"  ", "x", "y"); !errors.Is(err, store.ErrNotFound) {
+		if replaced, _, err := db.ReplaceUnverified(ctx, email+"  ", "x", "y"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a padded sign-up took over account %d: %v", replaced, err)
 		}
 	})
@@ -154,9 +140,9 @@ func runUsers(t *testing.T, fx Fixture) {
 
 	t.Run("an unverified account is taken over, a verified one is not", func(t *testing.T) {
 		id, email := newUser(t, db, "takeover")
-		got, err := db.ReplaceUnverified(ctx, email, "new-hash", "New Name")
-		if err != nil || got != id {
-			t.Fatalf("replace: id=%d err=%v", got, err)
+		got, stored, err := db.ReplaceUnverified(ctx, strings.ToUpper(email), "new-hash", "New Name")
+		if err != nil || got != id || stored != email {
+			t.Fatalf("replace: id=%d address=%q err=%v", got, stored, err)
 		}
 		account, _ := db.AccountByEmail(ctx, email)
 		if account.PasswordHash != "new-hash" || account.FullName != "New Name" {
@@ -165,7 +151,7 @@ func runUsers(t *testing.T, fx Fixture) {
 		if _, err := db.MarkVerified(ctx, id, true, "!marker"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ReplaceUnverified(ctx, email, "x", "y"); !errors.Is(err, store.ErrNotFound) {
+		if _, _, err := db.ReplaceUnverified(ctx, email, "x", "y"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("verified account replaced: err=%v", err)
 		}
 	})
@@ -235,6 +221,27 @@ func runRefresh(t *testing.T, fx Fixture) {
 	ctx := context.Background()
 	db := fx.Store
 
+	t.Run("a successor is found only while live and young", func(t *testing.T) {
+		id, _ := newUser(t, db, "successor")
+		live, login := hash(t), session(time.Hour)
+		if err := db.InsertRefreshToken(ctx, live, id, login); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+		userID, found, err := db.LiveSuccessor(ctx, live, time.Hour)
+		if err != nil || userID != id || found.FamilyID != login.FamilyID {
+			t.Fatalf("young and live: %d %+v %v", userID, found, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if _, _, err := db.LiveSuccessor(ctx, live, time.Millisecond); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("older than the window: %v", err)
+		}
+		if err := db.RevokeRefreshFamily(ctx, login.FamilyID); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		if _, _, err := db.LiveSuccessor(ctx, live, time.Hour); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("revoked: %v", err)
+		}
+	})
 	t.Run("rotation consumes the token and keeps the session", func(t *testing.T) {
 		id, email := newUser(t, db, "rotate")
 		first, successor := hash(t), hash(t)

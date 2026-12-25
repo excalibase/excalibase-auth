@@ -6,9 +6,12 @@ package mysqlstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,44 +142,129 @@ func decodeRoles(raw sql.NullString) ([]string, error) {
 	return roles, nil
 }
 
+// sameAddress matches an address, given twice, in any spelling of its ASCII
+// letters. The first half uses the index on LOWER(email); the second masks the
+// ASCII letters, so nothing else may differ (Unicode folds the Kelvin sign).
+const sameAddress = `LOWER(email) = LOWER(?) AND ` +
+	`REGEXP_REPLACE(email, '[A-Za-z]', 'a', 1, 0, 'c') = REGEXP_REPLACE(?, '[A-Za-z]', 'a', 1, 0, 'c')`
+
+// addressLockWait is how long one change of an address waits for another.
+const addressLockWait = 5 * time.Second
+
+// inAddressTx is inTx for whoever creates or moves an account to an address:
+// those of one address, in any spelling, run one at a time. MySQL holds a named
+// lock per connection, so the transaction runs on the connection that took it.
+func (s *Store) inAddressTx(ctx context.Context, address string, fn func(*sql.Tx) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	defer func() { _ = conn.Close() }()
+	sum := sha256.Sum256([]byte(store.AddressKey(address)))
+	name := "auth.address." + hex.EncodeToString(sum[:20])
+	var got sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, ?)", name, addressLockWait.Seconds()).Scan(&got); err != nil {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	if got.Int64 != 1 {
+		return fmt.Errorf("%w: the address is being changed", store.ErrUnavailable)
+	}
+	defer releaseLock(context.WithoutCancel(ctx), conn, name)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	defer func() { _ = tx.Rollback() }() // before the lock is given back, also when fn panics
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// releaseLock gives the named lock back; a connection that cannot is dropped,
+// which releases it, rather than returned to the pool still holding it.
+func releaseLock(ctx context.Context, conn *sql.Conn, name string) {
+	if _, err := conn.ExecContext(ctx, "DO RELEASE_LOCK(?)", name); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+}
+
+// InsertUser creates the account unless the address, in any spelling, is taken.
 func (s *Store) InsertUser(ctx context.Context, email, passwordHash, fullName string) (int64, bool, error) {
-	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (email, password, full_name, role, enabled, created_at, updated_at)
-		 SELECT ?, ?, ?, 'user', TRUE, NOW(6), NOW(6) FROM DUAL
-		 WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND subject = ?)`,
-		email, passwordHash, fullName, store.EmailProvider, store.AddressKey(email))
+	var id int64
+	err := s.inAddressTx(ctx, email, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, insertUser,
+			email, passwordHash, fullName, store.EmailProvider, store.AddressKey(email), email, email)
+		if err != nil {
+			return err
+		}
+		if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
+			return err
+		}
+		id, err = result.LastInsertId()
+		return err
+	})
 	var mysqlErr *mysql.MySQLError
 	if errors.As(err, &mysqlErr) && mysqlErr.Number == duplicateEntry {
 		return 0, false, nil
 	}
-	if err != nil {
-		return 0, false, err
-	}
-	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
-		return 0, false, err
-	}
-	id, err := result.LastInsertId()
-	return id, err == nil, err
+	return id, err == nil && id != 0, err
 }
 
-func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, error) {
-	var id int64
+const insertUser = `INSERT INTO users (email, password, full_name, role, enabled, created_at, updated_at)
+	SELECT ?, ?, ?, 'user', TRUE, NOW(6), NOW(6) FROM DUAL
+	WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND subject = ?)
+	AND NOT EXISTS (SELECT 1 FROM users WHERE ` + sameAddress + `)`
+
+func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, string, error) {
+	var account store.Account
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx,
-			"SELECT id FROM users WHERE email = ? AND email_verified = FALSE FOR UPDATE", email,
-		).Scan(&id); err != nil {
-			return notFound(err)
+		var err error
+		if account, err = accountBySpelling(ctx, tx, email, " FOR UPDATE"); err != nil {
+			return err
 		}
-		_, err := tx.ExecContext(ctx,
+		if account.EmailVerified {
+			return store.ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx,
 			"UPDATE users SET password = ?, full_name = ?, updated_at = NOW(6) WHERE id = ?",
-			passwordHash, fullName, id)
-		if err != nil {
+			passwordHash, fullName, account.ID); err != nil {
 			return err
 		}
 		// With the password, so the old one's sessions never outlive it.
-		return endSessionsAndLinks(ctx, tx, id)
+		return endSessionsAndLinks(ctx, tx, account.ID)
 	})
-	return id, err
+	if err != nil {
+		return 0, "", err
+	}
+	return account.ID, account.Email, nil
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// accountBySpelling is the account of exactly this address, else the only one
+// with it in another spelling; two such are nobody.
+func accountBySpelling(ctx context.Context, db queryer, email, lock string) (store.Account, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+accountColumns+", email = ? FROM users WHERE "+sameAddress+
+		" ORDER BY email = ? DESC, id LIMIT 2"+lock, email, email, email, email)
+	if err != nil {
+		return store.Account{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	var matches []store.SpelledAccount
+	for rows.Next() {
+		account, exact, err := scanAddressAccount(rows)
+		if err != nil {
+			return store.Account{}, err
+		}
+		matches = append(matches, store.SpelledAccount{Account: account, Exact: exact})
+	}
+	if err := rows.Err(); err != nil {
+		return store.Account{}, err
+	}
+	return store.PickSpelled(matches)
 }
 
 // accountColumns reads an account; a provider-made account has no password.
@@ -208,7 +296,7 @@ func scanAccount(row rowScanner) (store.Account, error) {
 }
 
 func (s *Store) AccountByEmail(ctx context.Context, email string) (store.Account, error) {
-	return scanAccount(s.db.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM users WHERE email = ?", email))
+	return accountBySpelling(ctx, s.db, email, "")
 }
 
 func (s *Store) AccountByID(ctx context.Context, id int64) (store.Account, error) {
@@ -502,6 +590,30 @@ func (s *Store) rotatingAccount(ctx context.Context, tx *sql.Tx, userID int64) (
 	}
 	read.account.PasswordHash = ""
 	return read.decoded()
+}
+
+// LiveSuccessor counts the age by the database's clock, which every replica shares.
+func (s *Store) LiveSuccessor(ctx context.Context, hash string, within time.Duration) (int64, store.RefreshSession, error) {
+	var (
+		userID   int64
+		session  store.RefreshSession
+		family   string
+		signedIn sql.NullTime
+		amr      string
+	)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT user_id, family_id, expiry_date, last_auth_at, aal, amr FROM refresh_tokens
+		 WHERE token_hash = ? AND revoked = FALSE AND expiry_date > NOW(6)
+		 AND created_at > NOW(6) - INTERVAL ? MICROSECOND`,
+		hash, within.Microseconds(),
+	).Scan(&userID, &family, &session.Expiry, &signedIn, &session.AAL, &amr); err != nil {
+		return 0, store.RefreshSession{}, notFound(err)
+	}
+	session.AuthTime = signedIn.Time
+	session.AMR = store.SplitAMR(amr)
+	familyID, err := uuid.Parse(family)
+	session.FamilyID = familyID
+	return userID, session, err
 }
 
 func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.RefreshState, error) {

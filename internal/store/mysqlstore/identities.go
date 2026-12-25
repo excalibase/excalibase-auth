@@ -13,7 +13,7 @@ func (s *Store) SignInWithIdentity(ctx context.Context, claim store.IdentityClai
 		account store.Account
 		outcome store.IdentityOutcome
 	)
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inAddressTx(ctx, claim.Email, func(tx *sql.Tx) error {
 		userID, resolved, err := resolveIdentity(ctx, tx, claim, allowCreate)
 		if err != nil {
 			return err
@@ -79,7 +79,7 @@ func accountForAddress(ctx context.Context, tx *sql.Tx, email string) (int64, bo
 	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, email = ?, email_verified AND email_verified_at IS NOT NULL, enabled FROM users
-		 WHERE LOWER(email) = LOWER(?) ORDER BY email = ? DESC, id LIMIT 2 FOR UPDATE`, email, email, email)
+		 WHERE `+sameAddress+` ORDER BY email = ? DESC, id LIMIT 2 FOR UPDATE`, email, email, email, email)
 	if err != nil {
 		return 0, false, err
 	}
@@ -140,8 +140,8 @@ func linkedAddress(ctx context.Context, tx *sql.Tx, email string, forUpdate bool
 func provenElsewhere(ctx context.Context, tx *sql.Tx, linkedTo int64, email string) error {
 	var other bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?
-		 AND email_verified AND email_verified_at IS NOT NULL)`, email, linkedTo).Scan(&other); err != nil {
+		"SELECT EXISTS (SELECT 1 FROM users WHERE "+sameAddress+` AND id <> ?
+		 AND email_verified AND email_verified_at IS NOT NULL)`, email, email, linkedTo).Scan(&other); err != nil {
 		return err
 	}
 	if other {

@@ -305,6 +305,9 @@ func TestIntegration_TheSignInLockBelongsToOneProjectAndOneAccount(t *testing.T)
 	t.Run("a lock in one project leaves the other open", func(t *testing.T) { lockStaysInItsProject(t, probe) })
 	t.Run("a success in one project leaves the other count", func(t *testing.T) { successStaysInItsProject(t, probe) })
 	t.Run("a success of another account leaves the count", func(t *testing.T) { successStaysWithItsAccount(t, probe) })
+	t.Run("every spelling of the address is one count", func(t *testing.T) { spellingsShareTheCount(t, probe) })
+	t.Run("a sign-in to one of a pair keeps the other's count", func(t *testing.T) { aPairKeepsItsCount(t, probe) })
+	t.Run("a password change on one of a pair keeps the other's count", func(t *testing.T) { aPairChangeKeepsItsCount(t, probe) })
 	t.Run("no other spelling of the path reaches the account", func(t *testing.T) { onePathOneLock(t, probe) })
 }
 
@@ -325,13 +328,47 @@ func successStaysInItsProject(t *testing.T, probe lockProbe) {
 
 func successStaysWithItsAccount(t *testing.T, probe lockProbe) {
 	_, address := probe.fx.passwordAccount(t, "scope-account")
-	other := strings.ToUpper(address)
-	if got := probe.fx.send(t, http.MethodPost, oauthProject+"/register", "",
-		`{"email":"`+other+`","password":"`+oauthPassword+`","fullName":"Other"}`); got >= http.StatusBadRequest {
-		t.Fatalf("register the second account: %d", got)
-	}
+	_, other := probe.fx.passwordAccount(t, "scope-other")
 	probe.fail(t, oauthProject, address, attemptLimit-1)
 	probe.expect(t, oauthProject, other, http.StatusOK)
+	probe.fail(t, oauthProject, address, 1)
+	probe.expect(t, oauthProject, address, http.StatusTooManyRequests)
+}
+
+// Every spelling of an address is one count.
+func spellingsShareTheCount(t *testing.T, probe lockProbe) {
+	_, address := probe.fx.passwordAccount(t, "scope-spelling")
+	probe.fail(t, oauthProject, strings.ToUpper(address), attemptLimit-1)
+	probe.fail(t, oauthProject, address, 1)
+	probe.expect(t, oauthProject, strings.ToUpper(address), http.StatusTooManyRequests)
+	probe.expect(t, oauthProject, address, http.StatusTooManyRequests)
+}
+
+// Where two accounts already share an address, signing in to one must not clear
+// the wrong passwords counted against the other.
+func aPairKeepsItsCount(t *testing.T, probe lockProbe) {
+	_, address := probe.fx.passwordAccount(t, "scope-pair")
+	second, _ := probe.fx.passwordAccount(t, "scope-pair-second")
+	twin := strings.ToUpper(address)
+	probe.fx.setEmail(t, userIDOf(second), twin)
+	probe.fail(t, oauthProject, address, attemptLimit-1)
+	probe.expect(t, oauthProject, twin, http.StatusOK)
+	probe.fail(t, oauthProject, address, 1)
+	probe.expect(t, oauthProject, address, http.StatusTooManyRequests)
+}
+
+// The current password proven on the way to a new one is no different: it
+// clears nothing counted against the other account of the pair.
+func aPairChangeKeepsItsCount(t *testing.T, probe lockProbe) {
+	_, address := probe.fx.passwordAccount(t, "scope-change")
+	second, _ := probe.fx.passwordAccount(t, "scope-change-second")
+	probe.fx.setEmail(t, userIDOf(second), strings.ToUpper(address))
+	stale := probe.fx.staleToken(t, second, time.Now().Add(-time.Hour))
+	probe.fail(t, oauthProject, address, attemptLimit-1)
+	if got := probe.fx.send(t, http.MethodPatch, userPath, stale,
+		`{"password":"brand-new-password","currentPassword":"`+oauthPassword+`"}`); got != http.StatusOK {
+		t.Fatalf("password change: %d", got)
+	}
 	probe.fail(t, oauthProject, address, 1)
 	probe.expect(t, oauthProject, address, http.StatusTooManyRequests)
 }

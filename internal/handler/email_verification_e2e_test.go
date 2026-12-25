@@ -523,11 +523,14 @@ func TestIntegration_ResendVerificationIsThrottledAndNeverEnumerates(t *testing.
 		t.Fatalf("emails sent: got %d, want %d", got, resendVerificationLimit)
 	}
 
-	over := postJSON(fx.srv, testOrgProject+"/resend-verification", map[string]string{"email": aliceEmail})
-	if over.StatusCode != 429 {
-		t.Errorf("over-limit resend: got %d, want 429", over.StatusCode)
+	// Capital letters are no second budget for the same mailbox.
+	for _, spelling := range []string{aliceEmail, strings.ToUpper(aliceEmail)} {
+		over := postJSON(fx.srv, testOrgProject+"/resend-verification", map[string]string{"email": spelling})
+		if over.StatusCode != 429 {
+			t.Errorf("over-limit resend for %s: got %d, want 429", spelling, over.StatusCode)
+		}
+		over.Body.Close()
 	}
-	over.Body.Close()
 
 	// An unknown address must look exactly like a known one and send nothing.
 	fx.sender.reset()

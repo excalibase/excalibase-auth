@@ -17,16 +17,19 @@ import (
 //
 // lockOrder names every store function that opens a transaction, with what it
 // locks in order. A new one fails this test until its order is written here.
+// Whoever creates or moves an account to an address holds the address before
+// any row.
 var lockOrder = map[string]string{
+	"InsertUser":              "address, one new account",
 	"AddRecoveryCodesIfNone":  "account, recovery codes",
 	"ApplyRoleChange":         "account, sessions, links",
 	"ChangePassword":          "account, sessions, links",
 	"CreateAPIKey":            "one new key, no account",
-	"ConfirmEmailChange":      "account, change link, other accounts on the address, identities",
+	"ConfirmEmailChange":      "address, account, change link, other accounts on the address, identities",
 	"CreateFactor":            "account, factors",
 	"CreateGuest":             "guest lock, new account",
 	"DeleteFactor":            "account, factors",
-	"LinkIdentity":            "account, identities, other accounts on the address",
+	"LinkIdentity":            "address, account, identities, other accounts on the address",
 	"MarkVerified":            "account, sessions, links",
 	"RedeemEmailOTP":          "one code or link, no account",
 	"RedeemRecoveryCode":      "account, recovery codes",
@@ -40,8 +43,8 @@ var lockOrder = map[string]string{
 	"RevokeOtherSessions":     "account, sessions",
 	"SaveEmailChange":         "account, guest lock, change links",
 	"SaveEmailOTP":            "account if the link is to one, send lock, codes",
-	"SignInWithEmail":         "account, identities",
-	"SignInWithIdentity":      "one identity alone, or account, identities",
+	"SignInWithEmail":         "address, account, identities",
+	"SignInWithIdentity":      "address, then one identity alone, or account, identities",
 	"InsertRefreshToken":      "account, new session",
 	"UnlinkIdentity":          "account, identities",
 	"UpdateProfile":           "account",
@@ -54,7 +57,7 @@ var lockOrder = map[string]string{
 }
 
 // helpers open the transaction for the functions named above.
-var helpers = []string{"inTx", "spendLink", "endHeld", "endSessionOf"}
+var helpers = []string{"inTx", "inAddressTx", "spendLink", "endHeld", "endSessionOf"}
 
 func TestEveryTransactionNamesItsLockOrder(t *testing.T) {
 	for _, dir := range []string{"pgstore", "mysqlstore"} {

@@ -99,6 +99,8 @@ type oauthFixture struct {
 	newManager func() *pool.Manager
 	// ageSends moves an address's emailed sends back in time, straight in the database.
 	ageSends func(t *testing.T, email string, by time.Duration)
+	// setEmail rewrites a stored address, to make a pair that predates the rule.
+	setEmail func(t *testing.T, id float64, address string)
 }
 
 func (s *signInSettings) info(authURL string) map[string]any {
@@ -246,6 +248,11 @@ func newPostgresOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFix
 		}
 		return null
 	}
+	fx.setEmail = func(t *testing.T, id float64, address string) {
+		if _, err := direct.Exec(ctx, "UPDATE auth.users SET email = $2 WHERE id = $1", int64(id), address); err != nil {
+			t.Fatalf("set email of %v: %v", id, err)
+		}
+	}
 	fx.disable = func(t *testing.T, email string) {
 		if _, err := direct.Exec(ctx, "UPDATE auth.users SET enabled = false WHERE email = $1", email); err != nil {
 			t.Fatalf("disable %s: %v", email, err)
@@ -315,6 +322,11 @@ func newMySQLOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFixtur
 			t.Fatalf("read password of %s: %v", email, err)
 		}
 		return null
+	}
+	fx.setEmail = func(t *testing.T, id float64, address string) {
+		if _, err := root.Exec("UPDATE `auth`.`users` SET email = ? WHERE id = ?", address, int64(id)); err != nil {
+			t.Fatalf("set email of %v: %v", id, err)
+		}
 	}
 	fx.disable = func(t *testing.T, email string) {
 		if _, err := root.Exec("UPDATE `auth`.`users` SET enabled = FALSE WHERE email = ?", email); err != nil {

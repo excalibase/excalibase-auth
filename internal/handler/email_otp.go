@@ -120,12 +120,17 @@ func (h *AuthHandler) SendOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID := projectKey(r)
 	createUser := req.CreateUser == nil || *req.CreateUser
+	mayMail, stored := h.mayMail(r.Context(), db, req.Email, createUser && info.NewUsersAllowed())
+	if stored != "" {
+		// An address that already signs in is mailed as it is stored.
+		req.Email = stored
+	}
 	otp, msg, err := h.newEmailOTP(projectID, req, redirectTo, createUser)
 	if err != nil {
 		writeStoreOutageOr(w, err, "internal error")
 		return
 	}
-	otp.Mailed = h.mayMail(r.Context(), db, req.Email, createUser && info.NewUsersAllowed())
+	otp.Mailed = mayMail
 	otp.IP = ratelimit.ClientKey(h.clientIP(r))
 	h.saveAndMail(w, r, db, projectID, otp, msg)
 }
@@ -220,15 +225,16 @@ func (h *AuthHandler) newEmailOTP(projectID string, req otpRequest, redirectTo s
 
 // mayMail is whether the address reaches an account that can sign in, or may
 // become one. Both branches read the database, so their timing is alike.
-func (h *AuthHandler) mayMail(ctx context.Context, db store.Store, address string, mayCreate bool) bool {
+// It also answers the stored spelling of an address that has an account.
+func (h *AuthHandler) mayMail(ctx context.Context, db store.Store, address string, mayCreate bool) (bool, string) {
 	account, err := db.AccountByAddress(ctx, address)
 	switch {
 	case err == nil:
-		return account.Enabled
+		return account.Enabled, account.Address
 	case errors.Is(err, store.ErrNotFound):
-		return mayCreate
+		return mayCreate, ""
 	default:
-		return false
+		return false, ""
 	}
 }
 

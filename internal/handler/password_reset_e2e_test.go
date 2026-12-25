@@ -345,12 +345,14 @@ func TestIntegration_ForgotPasswordIsThrottledPerAddressAndPerIP(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	overPerAddress := postJSONFrom(fx, testOrgProject+"/forgot-password", "203.0.113.99",
-		map[string]string{"email": aliceEmail})
-	if overPerAddress.StatusCode != 429 {
-		t.Errorf("same address from a new IP: got %d, want 429", overPerAddress.StatusCode)
+	// Capital letters are no second budget for the same mailbox.
+	for _, spelling := range []string{aliceEmail, strings.ToUpper(aliceEmail)} {
+		over := postJSONFrom(fx, testOrgProject+"/forgot-password", "203.0.113.99", map[string]string{"email": spelling})
+		if over.StatusCode != 429 {
+			t.Errorf("%s from a new IP: got %d, want 429", spelling, over.StatusCode)
+		}
+		over.Body.Close()
 	}
-	overPerAddress.Body.Close()
 
 	overPerIP := postJSONFrom(fx, testOrgProject+"/forgot-password", "203.0.113.5",
 		map[string]string{"email": "someone.else@verify.test"})

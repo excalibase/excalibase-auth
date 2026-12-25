@@ -120,8 +120,8 @@ func mysqlSignUpAndSignIn(t *testing.T, fx *integrationFixture) {
 	}
 	if resp := postJSON(fx.srv, mysqlProject+"/register", map[string]string{
 		"email": "ALICE@mysql.test", "password": "password123", "fullName": "Upper",
-	}); resp.StatusCode != http.StatusCreated {
-		t.Fatalf("differently cased address (a new account, as on Postgres): got %d", resp.StatusCode)
+	}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("differently cased address (the same account): got %d, want 409", resp.StatusCode)
 	}
 
 	if resp := postJSON(fx.srv, mysqlProject+"/login", map[string]string{
@@ -155,10 +155,15 @@ func mysqlRefresh(t *testing.T, fx *integrationFixture) {
 	if jwtPayload(t, rotated["accessToken"].(string))["sub"] != accountSub(rotated) {
 		t.Fatal("refreshed token names another user")
 	}
+	repeated := tokenResponse(t, refreshWith(fx.srv, first), "repeat at once")
+	if repeated["refreshToken"] != successor {
+		t.Fatal("a repeat inside the window issued another successor")
+	}
+	latest := rotate(t, fx.srv, successor)
 	if resp := refreshWith(fx.srv, first); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("replayed token: got %d", resp.StatusCode)
 	}
-	if resp := refreshWith(fx.srv, successor); resp.StatusCode != http.StatusUnauthorized {
+	if resp := refreshWith(fx.srv, latest); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a replay must end the whole session; successor got %d", resp.StatusCode)
 	}
 	legacy := postJSON(fx.srv, mysqlProject+"/refresh", map[string]string{"refreshToken": loginForRefreshToken(t, fx.srv, "bob@mysql.test")})

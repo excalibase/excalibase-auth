@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,8 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/domain"
@@ -206,8 +205,10 @@ func (u *userUpdate) validate() (string, error) {
 	return "", nil
 }
 
+var errUnstorableFullName = errors.New("fullName must be at most 100 characters and contain no control characters")
+
 func validFullName(name string) bool {
-	return name != "" && utf8.RuneCountInString(name) <= maxFullName && !strings.ContainsFunc(name, unicode.IsControl)
+	return name != "" && printable(name, maxFullName)
 }
 
 // mayChangeSensitive answers for a password or address change the caller may
@@ -230,10 +231,18 @@ func (h *AuthHandler) mayChangeSensitive(w http.ResponseWriter, r *http.Request,
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
-	if update.request.Password != nil && !recent && !h.currentPasswordMatches(w, r, update, account) {
+	if update.request.Password != nil && !recent && !h.currentPasswordMatches(w, r, update, markShared(r.Context(), db, account)) {
 		return false
 	}
 	return update.email == "" || linkable(w, r, db, account.ID)
+}
+
+// markShared says whether the account's address is one of an older pair. A
+// lookup that fails counts as shared: the wrong passwords counted then stay.
+func markShared(ctx context.Context, db store.Store, account store.Account) store.Account {
+	spelled, err := db.AccountByEmail(ctx, account.Email)
+	account.SharedAddress = err != nil || spelled.SharedAddress
+	return account
 }
 
 // currentPasswordMatches checks the current password under the address's
@@ -262,7 +271,8 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		writeHashFailure(w, r, err)
 		return false
 	}
-	if check != nil {
+	// A right password on a shared address leaves the count: see authenticate.
+	if check != nil && (!matched || !account.SharedAddress) {
 		check.Settle(matched)
 	}
 	if !matched {

@@ -25,6 +25,9 @@ func (h *AuthHandler) APIKeyRoutes(r chi.Router) {
 	r.Delete("/{id}", h.RevokeAPIKey)
 }
 
+// maxKeyName is api_keys.name's width.
+const maxKeyName = 100
+
 // keysChangedInStudio is what anyone but Studio hears on making or ending a key.
 const keysChangedInStudio = "API keys are created and revoked in Studio."
 
@@ -80,6 +83,11 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.KeyType != string(service.KeyTypePublishable) && req.KeyType != string(service.KeyTypeSecret) {
 		httpError(w, "keyType must be 'publishable' or 'secret'", 400)
+		return
+	}
+
+	if !printable(req.Name, maxKeyName) {
+		httpError(w, "name must be at most 100 characters and contain no control characters", http.StatusBadRequest)
 		return
 	}
 

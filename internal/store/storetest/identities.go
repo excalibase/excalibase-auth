@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,9 +140,9 @@ func runIdentities(t *testing.T, fx Fixture) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := db.InsertUser(ctx, strings.ToUpper(email), "hash-upper", "Upper"); err != nil {
-			t.Fatal(err)
-		}
+		// A pair from before the case rule: no store makes one any more.
+		twin, _ := newUser(t, db, "oauth-twin-second")
+		fx.SetEmail(t, twin, strings.ToUpper(email))
 		if _, err := db.MarkVerified(ctx, exact, true, "!marker"); err != nil {
 			t.Fatal(err)
 		}
@@ -235,4 +237,147 @@ func runSignInFlows(t *testing.T, fx Fixture) {
 			t.Fatalf("expired code redeemed: %v", err)
 		}
 	})
+}
+
+// Capital letters in an address do not make it another one; nothing else is folded.
+func runAddressCase(t *testing.T, fx Fixture) {
+	t.Run("every spelling is the one account", func(t *testing.T) { oneAccountPerSpelling(t, fx) })
+	t.Run("only ascii letters are folded", func(t *testing.T) { onlyASCIIFolds(t, fx) })
+	t.Run("a pair from before keeps working", func(t *testing.T) { pairFromBefore(t, fx) })
+	t.Run("creations at the same moment make one account", func(t *testing.T) { creationsAtOnce(t, fx) })
+	t.Run("two changes to one address at once: one gets it", func(t *testing.T) { changesAtOnce(t, fx) })
+}
+
+func oneAccountPerSpelling(t *testing.T, fx Fixture) {
+	ctx, db := context.Background(), fx.Store
+	id, email := newUser(t, db, "Spelled")
+	upper := strings.ToUpper(email)
+	if _, created, err := db.InsertUser(ctx, upper, "h", "Again"); err != nil || created {
+		t.Fatalf("a second spelling was created: %v %v", created, err)
+	}
+	for name, find := range map[string]func(context.Context, string) (store.Account, error){
+		"by email": db.AccountByEmail, "by address": db.AccountByAddress,
+	} {
+		account, err := find(ctx, upper)
+		if err != nil || account.ID != id || account.Email != email || account.SharedAddress {
+			t.Fatalf("%s: %+v %v, want account %d as %q", name, account, err, id, email)
+		}
+	}
+	if account, _ := db.AccountByAddress(ctx, upper); account.Address != email {
+		t.Fatalf("mail would go to %q, want the stored %q", account.Address, email)
+	}
+}
+
+func onlyASCIIFolds(t *testing.T, fx Fixture) {
+	ctx, db := context.Background(), fx.Store
+	for _, pair := range [][2]string{
+		{"kelvin", "\u212aelvin"}, {"Kk", "k\u212a"}, {"ilk", "\u0131lk"}, {"idot", "\u0130dot"},
+		{"resume", "r\u00e9sum\u00e9"}, {"\u00e9cole", "\u00c9cole"}, {"strasse", "stra\u00dfe"},
+	} {
+		suffix := uniqueEmail("")
+		first, second := pair[0]+suffix, pair[1]+suffix
+		ids := map[string]int64{}
+		for _, address := range []string{first, second} {
+			id, created, err := db.InsertUser(ctx, address, "h", "Fold")
+			if err != nil || !created {
+				t.Fatalf("%q after %q: created=%v err=%v", address, first, created, err)
+			}
+			ids[address] = id
+		}
+		for address, want := range ids {
+			for name, find := range map[string]func(context.Context, string) (store.Account, error){
+				"by email": db.AccountByEmail, "by address": db.AccountByAddress,
+			} {
+				account, err := find(ctx, address)
+				if err != nil || account.ID != want || account.SharedAddress {
+					t.Fatalf("%s %q: %+v %v, want account %d alone", name, address, account, err, want)
+				}
+			}
+		}
+	}
+}
+
+func pairFromBefore(t *testing.T, fx Fixture) {
+	ctx, db := context.Background(), fx.Store
+	first, email := newUser(t, db, "before")
+	second, _ := newUser(t, db, "before-second")
+	upper := strings.ToUpper(email)
+	fx.SetEmail(t, second, upper)
+	for address, want := range map[string]int64{email: first, upper: second} {
+		account, err := db.AccountByEmail(ctx, address)
+		if err != nil || account.ID != want || !account.SharedAddress {
+			t.Fatalf("%q: %+v %v, want account %d, sharing", address, account, err, want)
+		}
+	}
+	third := strings.ToUpper(email[:1]) + email[1:]
+	if account, err := db.AccountByEmail(ctx, third); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a third spelling reached %+v %v", account, err)
+	}
+}
+
+// spellingsOf are different spellings of one address.
+func spellingsOf(email string) []string {
+	return []string{email, strings.ToUpper(email), strings.ToUpper(email[:1]) + email[1:], email[:1] + strings.ToUpper(email[1:2]) + email[2:]}
+}
+
+func creationsAtOnce(t *testing.T, fx Fixture) {
+	ctx, db := context.Background(), fx.Store
+	for round := range 10 {
+		spelled := spellingsOf(uniqueEmail("atonce"))
+		users := fx.Count(t, "users")
+		creators := []func(){
+			func() { _, _, _ = db.InsertUser(ctx, spelled[0], "h", "One") },
+			func() { _, _, _ = db.InsertUser(ctx, spelled[1], "h", "Two") },
+			func() { _, _, _ = db.SignInWithIdentity(ctx, claimFor("github", spelled[2]), true) },
+			func() { _, _, _ = db.SignInWithEmail(ctx, spelled[3], "Four", true) },
+		}
+		var wg sync.WaitGroup
+		for _, create := range creators {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				create()
+			}()
+		}
+		wg.Wait()
+		// A proven sign-in may replace an unproven sign-up; either way one is left.
+		if got := fx.Count(t, "users") - users; got != 1 {
+			t.Fatalf("round %d: %d accounts for one address", round, got)
+		}
+	}
+}
+
+func changesAtOnce(t *testing.T, fx Fixture) {
+	ctx, db := context.Background(), fx.Store
+	for round := range 5 {
+		spelled := spellingsOf(uniqueEmail("moveto"))
+		ids, digests := make([]int64, len(spelled)), make([]string, len(spelled))
+		for i := range spelled {
+			ids[i], _ = provenUser(t, db, "mover")
+			digests[i] = hash(t)
+			if _, err := db.SaveEmailChange(ctx, store.EmailChange{UserID: ids[i], NewEmail: spelled[i], TokenHash: digests[i],
+				ExpiresAt: time.Now().Add(time.Hour)}, store.EmailChangeLimits{PerAccountDay: 100, PerProjectDay: 1000}); err != nil {
+				t.Fatalf("request %d: %v", i, err)
+			}
+		}
+		var wg sync.WaitGroup
+		var moved atomic.Int32
+		for i := range spelled {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := db.ConfirmEmailChange(ctx, ids[i], digests[i])
+				switch {
+				case err == nil:
+					moved.Add(1)
+				case !errors.Is(err, store.ErrIdentityExists):
+					t.Errorf("round %d change %d: %v", round, i, err)
+				}
+			}()
+		}
+		wg.Wait()
+		if moved.Load() != 1 {
+			t.Fatalf("round %d: %d accounts moved to one address", round, moved.Load())
+		}
+	}
 }
