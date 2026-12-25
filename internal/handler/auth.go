@@ -64,8 +64,10 @@ const verificationSentMessage = "If the account exists and is unverified, a veri
 type AuthHandler struct {
 	poolMgr    *pool.Manager
 	jwtService *auth.JWTService
-	refreshExp int                    // seconds
-	limits     *middleware.RateLimits // nil disables throttling
+	refreshExp int // seconds
+	// againThrottle counts second sign-ups per address, apart from resends.
+	againThrottle *throttle.Throttle
+	limits        *middleware.RateLimits // nil disables throttling
 	// trustedProxies are the peers whose X-Forwarded-For is believed; none by default.
 	trustedProxies []*net.IPNet
 
@@ -114,9 +116,10 @@ type AuthHandler struct {
 
 func NewAuthHandler(poolMgr *pool.Manager, jwtService *auth.JWTService, refreshExp int) *AuthHandler {
 	h := &AuthHandler{
-		poolMgr:    poolMgr,
-		jwtService: jwtService,
-		refreshExp: refreshExp,
+		poolMgr:       poolMgr,
+		jwtService:    jwtService,
+		refreshExp:    refreshExp,
+		againThrottle: throttle.New(signUpAgainLimit, resendVerificationWindow),
 		// Default to dropping mail so a deployment without an email path still
 		// registers users rather than failing closed on an unset dependency.
 		emailSender:        email.NoopSender{},
@@ -385,7 +388,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 			metrics.Signups.Inc()
 			h.sendVerification(r.Context(), db, projectID, user.ID, req.Email, settings.siteURL, true)
 		} else {
-			h.replaceUnverified(r.Context(), db, projectID, req, hash, settings.siteURL)
+			h.signUpAgain(r.Context(), db, projectID, req, settings.siteURL)
 		}
 		writeRegisterAccepted(w, req)
 		return
@@ -444,19 +447,18 @@ func insertUser(ctx context.Context, db store.Store, req domain.RegisterRequest,
 	return user, defaultAccountRole, true, nil
 }
 
-// replaceUnverified lets a sign-up for an address nobody has proved take the
-// account over: the newest sign-up's password and name win and only its link
-// stays live, so whoever owns the inbox ends up with the password they chose.
-// It shares the resend budget per address; past it the sign-up changes nothing.
-func (h *AuthHandler) replaceUnverified(ctx context.Context, db store.Store, projectID string, req domain.RegisterRequest, hash, siteURL string) {
-	if !h.resendThrottle.Allow(token.Hash(projectID + "|" + req.Email)) {
+// signUpAgain handles a sign-up for an address that is not verified yet: the
+// fresh link verifies the address, and the password is chosen through a reset
+// mail. Past the address's count the sign-up changes nothing.
+func (h *AuthHandler) signUpAgain(ctx context.Context, db store.Store, projectID string, req domain.RegisterRequest, siteURL string) {
+	if !h.againThrottle.Allow(token.Hash(projectID + "|" + req.Email)) {
 		return
 	}
-	userID, err := db.ReplaceUnverified(ctx, req.Email, hash, req.FullName)
+	userID, err := db.ReplaceUnverified(ctx, req.Email, unprovenHashMarker, req.FullName)
 	if err != nil {
 		return
 	}
-	h.sendVerification(ctx, db, projectID, userID, req.Email, siteURL, true)
+	h.sendVerification(ctx, db, projectID, userID, req.Email, siteURL, false)
 }
 
 // writeRegisterAccepted answers a verification-required sign-up. It carries

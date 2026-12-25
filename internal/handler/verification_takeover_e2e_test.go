@@ -64,44 +64,49 @@ func loginStatus(t *testing.T, f *verifyFixture, password string) int {
 	return resp.StatusCode
 }
 
-// The real owner signing up after a squatter replaces the squatter's password
-// and name, gets a fresh link, and sees the answer a new address gets.
-func TestIntegration_RegisterOverwritesAnUnverifiedSquatter(t *testing.T) {
+// A second sign-up for an unverified address gets the answer a new address gets
+// and a fresh link; the password is then chosen through the mail.
+func TestIntegration_SecondSignUpChoosesThePasswordByMail(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
 	fx, cleanup := setupVerifyFixture(t, true)
 	defer cleanup()
 
-	squat := fx.registerWith(t, squatterPassword, "Alice")
-	squatBody := readBody(t, squat)
-	squatterLink := verificationLinkToken(t, fx.sender.last(t))
+	first := fx.registerWith(t, alicePassword, "Alice")
+	firstBody := readBody(t, first)
+	firstLink := verificationLinkToken(t, fx.sender.last(t))
 	fx.sender.reset()
 
-	owner := fx.registerWith(t, alicePassword, "Alice")
-	if owner.StatusCode != squat.StatusCode || readBody(t, owner) != squatBody {
-		t.Fatalf("overwrite must answer like a new sign-up: got %d", owner.StatusCode)
+	second := fx.registerWith(t, squatterPassword, "Alice")
+	if second.StatusCode != first.StatusCode || readBody(t, second) != firstBody {
+		t.Fatalf("a second sign-up must answer like a new one: got %d", second.StatusCode)
 	}
-	ownerLink := verificationLinkToken(t, fx.sender.last(t))
+	secondLink := verificationLinkToken(t, fx.sender.last(t))
 
-	if code, _ := fx.verify(t, squatterLink); code != 400 {
-		t.Errorf("the squatter's link must be dead after the overwrite: got %d", code)
+	if code, _ := fx.verify(t, firstLink); code != 400 {
+		t.Errorf("the first link must be dead after a second sign-up: got %d", code)
 	}
-	code, body := fx.verify(t, ownerLink)
-	if code != 200 || body["passwordResetRequired"] != nil {
-		t.Fatalf("owner's sign-up link: got %d %v, want 200 without a reset", code, body)
+	code, body := fx.verify(t, secondLink)
+	if code != 200 || body["passwordResetRequired"] != true {
+		t.Fatalf("second sign-up's link: got %d %v, want passwordResetRequired", code, body)
 	}
-	if got := loginStatus(t, fx, alicePassword); got != 200 {
-		t.Errorf("owner login: got %d, want 200", got)
+	for _, password := range []string{alicePassword, squatterPassword} {
+		if got := loginStatus(t, fx, password); got != 401 {
+			t.Errorf("login with a signed-up password: got %d, want 401", got)
+		}
 	}
-	if got := loginStatus(t, fx, squatterPassword); got != 401 {
-		t.Errorf("squatter login: got %d, want 401", got)
+	postJSON(fx.srv, testOrgProject+"/reset-password", map[string]string{
+		"token": resetLinkToken(t, fx.sender.last(t)), "newPassword": newPassword,
+	}).Body.Close()
+	if got := loginStatus(t, fx, newPassword); got != 200 {
+		t.Errorf("login with the chosen password: got %d, want 200", got)
 	}
 }
 
-// Overwrites share the resend budget; past it a sign-up changes nothing, so a
-// spent budget can lock nobody out of a password they did not choose.
-func TestIntegration_RegisterOverwriteIsThrottledAsANoOp(t *testing.T) {
+// Second sign-ups have a budget per address; past it a sign-up changes nothing,
+// and the latest link still asks for a password.
+func TestIntegration_SecondSignUpIsThrottledAsANoOp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
@@ -109,7 +114,7 @@ func TestIntegration_RegisterOverwriteIsThrottledAsANoOp(t *testing.T) {
 	defer cleanup()
 
 	fx.registerWith(t, alicePassword, "Alice").Body.Close()
-	for i := 0; i < resendVerificationLimit; i++ {
+	for i := 0; i < signUpAgainLimit; i++ {
 		fx.registerWith(t, alicePassword, "Alice").Body.Close()
 	}
 	link := verificationLinkToken(t, fx.sender.last(t))
@@ -123,11 +128,32 @@ func TestIntegration_RegisterOverwriteIsThrottledAsANoOp(t *testing.T) {
 	if len(fx.sender.all()) != 0 {
 		t.Error("a throttled sign-up must send nothing")
 	}
-	if code, _ := fx.verify(t, link); code != 200 {
-		t.Fatalf("the latest link must survive a throttled sign-up: got %d", code)
+	if code, body := fx.verify(t, link); code != 200 || body["passwordResetRequired"] != true {
+		t.Fatalf("the latest link after a throttled sign-up: got %d %v", code, body)
 	}
-	if got := loginStatus(t, fx, alicePassword); got != 200 {
-		t.Errorf("password after a throttled overwrite: got %d, want 200", got)
+}
+
+// Second sign-ups are counted apart from resends.
+func TestIntegration_SecondSignUpIsCountedApartFromResends(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupVerifyFixture(t, true)
+	defer cleanup()
+
+	for i := 0; i < resendVerificationLimit; i++ {
+		postJSON(fx.srv, testOrgProject+"/resend-verification", map[string]string{"email": aliceEmail}).Body.Close()
+	}
+	fx.registerWith(t, squatterPassword, "Alice").Body.Close()
+	firstLink := verificationLinkToken(t, fx.sender.last(t))
+	fx.sender.reset()
+	fx.registerWith(t, alicePassword, "Alice").Body.Close()
+
+	if len(fx.sender.all()) != 1 {
+		t.Fatalf("the second sign-up got %d mails, want 1", len(fx.sender.all()))
+	}
+	if code, _ := fx.verify(t, firstLink); code != 400 {
+		t.Errorf("the first link after a second sign-up: got %d", code)
 	}
 }
 

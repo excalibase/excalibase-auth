@@ -23,6 +23,9 @@ const (
 	// resendVerificationLimit caps verification resends per address per hour.
 	resendVerificationLimit  = 3
 	resendVerificationWindow = time.Hour
+	// signUpAgainLimit caps the mails a second sign-up for one unproved address
+	// gets per hour, apart from resends.
+	signUpAgainLimit = 3
 )
 
 var (
