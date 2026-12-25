@@ -193,11 +193,13 @@ func TestASigningKeysSignalRunsTheTriggerAndNothingElseDoes(t *testing.T) {
 	}
 	server.WaitSubscribed("signing-keys.changed")
 
+	// Each subject is delivered by its own goroutine, so one signal is awaited before the next is sent.
 	server.Publish("policies.proj-1.changed", []byte(`{"kind":"suspension"}`))
+	waitFor(t, "the policy eviction", func() bool { evicted, _ := evictor.snapshot(); return len(evicted) == 1 })
 	server.Publish("signing-keys.changed", []byte(`{"kind":"signing_keys"}`))
 	waitFor(t, "the trigger to fire", func() bool { return fired.Load() == 1 })
-	if evicted, _ := evictor.snapshot(); len(evicted) != 1 {
-		t.Fatalf("a signing-keys signal must not evict projects: %v", evicted)
+	if evicted, all := evictor.snapshot(); len(evicted) != 1 || all != 1 {
+		t.Fatalf("a signing-keys signal must not evict: projects %v, everything %d times", evicted, all)
 	}
 }
 
