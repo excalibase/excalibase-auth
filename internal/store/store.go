@@ -32,9 +32,6 @@ var ErrPasswordChanged = errors.New("the password changed since it was checked")
 // ErrSignupsDisabled means the project takes no new accounts.
 var ErrSignupsDisabled = errors.New("new sign-ups are disabled")
 
-// Capital letters never make another address. Only ASCII letters are folded
-// (see AddressKey): every other difference is a different address.
-
 // ErrAmbiguousEmail means accounts differing only in the case of their
 // address match a provider sign-in and none matches it exactly.
 var ErrAmbiguousEmail = errors.New("more than one account matches the address")

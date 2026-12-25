@@ -174,8 +174,8 @@ func (s *Store) inAddressTx(ctx context.Context, address string, fn func(*sql.Tx
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
+	defer func() { _ = tx.Rollback() }() // before the lock is given back, also when fn panics
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()

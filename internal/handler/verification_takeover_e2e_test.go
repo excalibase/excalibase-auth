@@ -5,6 +5,7 @@ import (
 	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/store/pgstore"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,11 +121,16 @@ func TestIntegration_SecondSignUpIsThrottledAsANoOp(t *testing.T) {
 	link := verificationLinkToken(t, fx.sender.last(t))
 	fx.sender.reset()
 
-	over := fx.registerWith(t, squatterPassword, "Mallory")
-	if over.StatusCode != 201 {
-		t.Errorf("throttled sign-up must still answer like a new one: got %d", over.StatusCode)
+	// Capital letters are no second budget for the same mailbox.
+	for _, spelling := range []string{aliceEmail, strings.ToUpper(aliceEmail)} {
+		over := postJSON(fx.srv, testOrgProject+"/register", map[string]string{
+			"email": spelling, "password": squatterPassword, "fullName": "Mallory",
+		})
+		if over.StatusCode != 201 {
+			t.Errorf("throttled sign-up must still answer like a new one: got %d", over.StatusCode)
+		}
+		over.Body.Close()
 	}
-	over.Body.Close()
 	if len(fx.sender.all()) != 0 {
 		t.Error("a throttled sign-up must send nothing")
 	}

@@ -25,10 +25,10 @@ func (h *AuthHandler) APIKeyRoutes(r chi.Router) {
 	r.Delete("/{id}", h.RevokeAPIKey)
 }
 
-// keysChangedInStudio is what anyone but Studio hears on making or ending a key.
 // maxKeyName is api_keys.name's width.
 const maxKeyName = 100
 
+// keysChangedInStudio is what anyone but Studio hears on making or ending a key.
 const keysChangedInStudio = "API keys are created and revoked in Studio."
 
 // canChangeAPIKeys reports whether the token may make or end a key: only the

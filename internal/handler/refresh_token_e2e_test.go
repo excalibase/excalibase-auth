@@ -203,6 +203,22 @@ func TestIntegration_RefreshToken_NoReuseAfterSignOut(t *testing.T) {
 	expectStatus(t, refreshWith(fx.srv, first), 401, "the rotated token after sign-out")
 }
 
+// A repeat inside the window asks again whether the account may go on.
+func TestIntegration_RefreshToken_NoReuseForADisabledAccount(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+
+	first := registerForRefreshToken(t, fx.srv, "off@test.com")
+	rotate(t, fx.srv, first)
+	if _, err := directDB(t, fx).Exec(context.Background(), "UPDATE auth.users SET enabled = false"); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, refreshWith(fx.srv, first), 403, "a repeat for a disabled account")
+}
+
 // anotherReplica is a second server over the same database and signing key,
 // with its own pool and nothing remembered from the first.
 func anotherReplica(t *testing.T, fx *integrationFixture) *httptest.Server {
