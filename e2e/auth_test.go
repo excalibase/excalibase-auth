@@ -92,7 +92,18 @@ func TestE2E_RefreshToken(t *testing.T) {
 		t.Error("refresh should return a different accessToken")
 	}
 
-	// Old refresh token should be revoked
+	// Repeated at once, as two tabs do, the old token answers the same successor.
+	successor := body["refreshToken"].(string)
+	resp = post(t, "/auth/test-org/my-app/refresh", map[string]string{"refreshToken": refreshToken})
+	assertStatus(t, resp, 200)
+	if again := decode(t, resp)["refreshToken"]; again != successor {
+		t.Error("a repeated refresh should answer the same refreshToken")
+	}
+
+	// Once the successor was used, the old token is a replay.
+	resp = post(t, "/auth/test-org/my-app/refresh", map[string]string{"refreshToken": successor})
+	assertStatus(t, resp, 200)
+	resp.Body.Close()
 	resp = post(t, "/auth/test-org/my-app/refresh", map[string]string{"refreshToken": refreshToken})
 	assertStatus(t, resp, 401)
 	resp.Body.Close()
