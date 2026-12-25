@@ -435,6 +435,10 @@ func decodeRegisterRequest(w http.ResponseWriter, r *http.Request) (domain.Regis
 		httpError(w, err.Error(), 400)
 		return req, false
 	}
+	if !validFullName(req.FullName) {
+		httpError(w, errUnstorableFullName.Error(), 400)
+		return req, false
+	}
 	return req, true
 }
 

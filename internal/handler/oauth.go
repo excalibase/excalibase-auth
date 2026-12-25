@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/excalibase/auth/internal/domain"
@@ -293,7 +294,7 @@ func (h *AuthHandler) issueAuthCode(ctx context.Context, db store.Store, code st
 
 // displayName fills the required full name from the provider, else the address.
 func displayName(identity oauth.Identity) string {
-	name := strings.TrimSpace(identity.Name)
+	name := strings.TrimSpace(strings.Map(dropControl, identity.Name))
 	if name == "" {
 		name, _, _ = strings.Cut(identity.Email, "@")
 	}
@@ -301,6 +302,13 @@ func displayName(identity oauth.Identity) string {
 		name = string([]rune(name)[:maxFullName])
 	}
 	return name
+}
+
+func dropControl(r rune) rune {
+	if unicode.IsControl(r) {
+		return -1
+	}
+	return r
 }
 
 // exchangePKCE redeems the code a provider sign-in handed the app. A wrong

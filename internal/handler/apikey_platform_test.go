@@ -137,3 +137,24 @@ func TestValidate_RefusesTokensThatAreNotAccessTokens(t *testing.T) {
 		}
 	}
 }
+
+// api_keys.name holds 100 characters. A name within it gets as far as the
+// (unreachable) project database, which answers 503.
+func TestAPIKey_RefusesAnUnstorableName(t *testing.T) {
+	r, key, _ := setupPlatformKeyRouter(t)
+	bearer := signKeyAdmin(t, key, validKeyAdmin("test-project"))
+	for name, want := range map[string]int{
+		strings.Repeat("é", 100): 503,
+		strings.Repeat("n", 101): 400,
+		`a\u0000b`:               400,
+	} {
+		req := httptest.NewRequest("POST", "/auth/test-org/test-project/api-keys/",
+			strings.NewReader(`{"keyType":"secret","name":"`+name+`"}`))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("name %.10q: got %d %s, want %d", name, w.Code, w.Body.String(), want)
+		}
+	}
+}

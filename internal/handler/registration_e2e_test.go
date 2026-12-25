@@ -3,6 +3,7 @@ package handler
 import (
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -87,5 +88,34 @@ func TestIntegration_RegisterExistingEmailWithoutVerificationIsGeneric409(t *tes
 	}
 	if body["accessToken"] != nil {
 		t.Error("a refused sign-up must not carry a session")
+	}
+}
+
+// users.full_name holds 100 characters: a longer name, or one Postgres cannot
+// store, is the caller's mistake, the same on both engines.
+func TestIntegration_RegisterRefusesAnUnstorableFullName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	mysql, _ := setupMySQLFixture(t, false)
+	postgres, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+
+	register := func(fx *integrationFixture, address, name string) (int, string) {
+		resp := postJSON(fx.srv, testOrgProject+"/register", map[string]string{
+			"email": address, "password": alicePassword, "fullName": name,
+		})
+		return resp.StatusCode, readBody(t, resp)
+	}
+	for engine, fx := range map[string]*integrationFixture{"postgres": postgres, "mysql": mysql} {
+		if status, body := register(fx, "full@names.test", strings.Repeat("é", maxFullName)); status != 201 {
+			t.Errorf("%s: %d characters: got %d %s, want 201", engine, maxFullName, status, body)
+		}
+		for label, name := range map[string]string{"too long": strings.Repeat("n", maxFullName+1), "a NUL": "a\x00b"} {
+			status, body := register(fx, "refused@names.test", name)
+			if status != 400 || !strings.Contains(body, errUnstorableFullName.Error()) {
+				t.Errorf("%s: %s: got %d %s, want 400 %q", engine, label, status, body, errUnstorableFullName)
+			}
+		}
 	}
 }

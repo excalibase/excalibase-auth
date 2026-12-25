@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/domain"
@@ -206,8 +204,10 @@ func (u *userUpdate) validate() (string, error) {
 	return "", nil
 }
 
+var errUnstorableFullName = errors.New("fullName must be at most 100 characters and contain no control characters")
+
 func validFullName(name string) bool {
-	return name != "" && utf8.RuneCountInString(name) <= maxFullName && !strings.ContainsFunc(name, unicode.IsControl)
+	return name != "" && printable(name, maxFullName)
 }
 
 // mayChangeSensitive answers for a password or address change the caller may

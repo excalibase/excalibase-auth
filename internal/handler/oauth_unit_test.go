@@ -48,3 +48,13 @@ func TestDisplayNameFallsBackAndIsBounded(t *testing.T) {
 		t.Fatalf("got %d runes", len([]rune(got)))
 	}
 }
+
+// A provider's name is made storable, never a reason to refuse the sign-in.
+func TestDisplayNameDropsWhatCannotBeStored(t *testing.T) {
+	if got := displayName(oauth.Identity{Name: "Ann\x00 Lee\n", Email: "ann@x.test"}); got != "Ann Lee" {
+		t.Fatalf("got %q", got)
+	}
+	if got := displayName(oauth.Identity{Name: "\x00\x01", Email: "ann@x.test"}); got != "ann" {
+		t.Fatalf("got %q", got)
+	}
+}
