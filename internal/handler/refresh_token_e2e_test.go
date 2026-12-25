@@ -2,13 +2,21 @@ package handler
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/excalibase/auth/internal/auth"
+	"github.com/excalibase/auth/internal/migrate"
+	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/token"
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -110,12 +118,15 @@ func TestIntegration_RefreshToken_ReuseRevokesFamily(t *testing.T) {
 	otherSession := loginForRefreshToken(t, fx.srv, "reuse@test.com")
 	second := rotate(t, fx.srv, first)
 
+	ageSuccessor(t, fx, second)
 	expectStatus(t, refreshWith(fx.srv, first), 401, "replay of the rotated token")
 	expectStatus(t, refreshWith(fx.srv, second), 401, "successor after the replay")
 	expectStatus(t, refreshWith(fx.srv, otherSession), 200, "the user's other session")
 }
 
-func TestIntegration_RefreshToken_ConcurrentUseSucceedsOnce(t *testing.T) {
+// Two tabs refreshing one token at the same moment are one session: both get
+// the same successor, and no second branch of the session is made.
+func TestIntegration_RefreshToken_ConcurrentUseSharesOneSuccessor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
@@ -126,27 +137,181 @@ func TestIntegration_RefreshToken_ConcurrentUseSucceedsOnce(t *testing.T) {
 
 	const attempts = 8
 	var wg sync.WaitGroup
-	statuses := make(chan int, attempts)
+	successors := make(chan string, attempts)
 	for i := 0; i < attempts; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp := refreshWith(fx.srv, refreshToken)
-			resp.Body.Close()
-			statuses <- resp.StatusCode
+			var out map[string]any
+			decodeJSON(refreshWith(fx.srv, refreshToken), &out)
+			next, _ := out["refreshToken"].(string)
+			successors <- next
 		}()
 	}
 	wg.Wait()
-	close(statuses)
+	close(successors)
 
-	successes := 0
-	for status := range statuses {
-		if status == 200 {
-			successes++
-		}
+	distinct := map[string]int{}
+	for next := range successors {
+		distinct[next]++
 	}
-	if successes != 1 {
-		t.Errorf("concurrent refreshes with one token: %d succeeded, want exactly 1", successes)
+	if len(distinct) != 1 || distinct[""] != 0 {
+		t.Fatalf("concurrent refreshes with one token got %d answers (%d refused), want one successor", len(distinct), distinct[""])
+	}
+	for next := range distinct {
+		rotate(t, fx.srv, next)
+	}
+}
+
+// ageSuccessor moves the rotation that made the token out of the reuse window.
+func ageSuccessor(t *testing.T, fx *integrationFixture, successor string) {
+	t.Helper()
+	if _, err := directDB(t, fx).Exec(context.Background(),
+		"UPDATE auth.refresh_tokens SET created_at = created_at - INTERVAL '11 seconds' WHERE token_hash = $1",
+		token.Hash(successor),
+	); err != nil {
+		t.Fatalf("age successor: %v", err)
+	}
+}
+
+// Within the window only the token just rotated is answered: once its successor
+// has been used too, presenting it again is a replay.
+func TestIntegration_RefreshToken_OlderThanTheLastIsAReplayAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+
+	first := registerForRefreshToken(t, fx.srv, "older@test.com")
+	third := rotate(t, fx.srv, rotate(t, fx.srv, first))
+
+	expectStatus(t, refreshWith(fx.srv, first), 401, "the token before last")
+	expectStatus(t, refreshWith(fx.srv, third), 401, "the live token after that replay")
+}
+
+func TestIntegration_RefreshToken_NoReuseAfterSignOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+
+	first := registerForRefreshToken(t, fx.srv, "gone@test.com")
+	second := rotate(t, fx.srv, first)
+	expectStatus(t, postJSON(fx.srv, testOrgProject+"/logout", map[string]string{"refreshToken": second}), 200, "logout")
+	expectStatus(t, refreshWith(fx.srv, first), 401, "the rotated token after sign-out")
+}
+
+// anotherReplica is a second server over the same database and signing key,
+// with its own pool and nothing remembered from the first.
+func anotherReplica(t *testing.T, fx *integrationFixture) *httptest.Server {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(fx.connStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"host": config.ConnConfig.Host, "port": strconv.Itoa(int(config.ConnConfig.Port)),
+			"database": "testdb", "username": "testuser", "password": "testpass",
+		})
+	}))
+	t.Cleanup(vault.Close)
+	der, err := x509.MarshalECPrivateKey(fx.signingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSvc, err := auth.NewJWTService(string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})), "excalibase", 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := pool.NewManager(vault.URL, token.Literal("test-pat"), time.Hour)
+	manager.SetSSLMode("disable")
+	manager.SetMigrator(migrate.Run)
+	router := chi.NewRouter()
+	router.Route("/auth", NewAuthHandler(manager, jwtSvc, 604800).Routes)
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestIntegration_RefreshToken_ReuseWindowHoldsAcrossReplicas(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+	second := anotherReplica(t, fx)
+
+	first := registerForRefreshToken(t, fx.srv, "replicas@test.com")
+	successor := rotate(t, fx.srv, first)
+	if got := rotate(t, second, first); got != successor {
+		t.Fatal("the other replica answered a different successor")
+	}
+	ageSuccessor(t, fx, successor)
+	expectStatus(t, refreshWith(second, first), 401, "replay after the window")
+	expectStatus(t, refreshWith(fx.srv, successor), 401, "successor on the first replica")
+}
+
+// Two tabs can reach two replicas at the same moment: still one successor.
+func TestIntegration_RefreshToken_AtOnceAcrossReplicasSharesOneSuccessor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, cleanup := setupIntegrationFixture(t)
+	defer cleanup()
+	replicas := []*httptest.Server{fx.srv, anotherReplica(t, fx)}
+
+	presented := registerForRefreshToken(t, fx.srv, "both@test.com")
+	rotate(t, replicas[1], loginForRefreshToken(t, fx.srv, "both@test.com")) // opens its pool
+	for round := range 5 {
+		var wg sync.WaitGroup
+		answers := make([]string, 8)
+		for i := range answers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var out map[string]any
+				decodeJSON(refreshWith(replicas[i%len(replicas)], presented), &out)
+				answers[i], _ = out["refreshToken"].(string)
+			}()
+		}
+		wg.Wait()
+		for _, answer := range answers {
+			if answer == "" || answer != answers[0] {
+				t.Fatalf("round %d: answers %d differ or were refused", round, len(answers))
+			}
+		}
+		presented = answers[0]
+	}
+}
+
+// A password change ends the sessions there were; a token rotated a moment
+// before it must not bring one back.
+func TestIntegration_RefreshToken_NoReuseAfterPasswordChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx := newPostgresOTPFixture(t)
+	signedIn, _ := fx.passwordAccount(t, "changed")
+	first, _ := signedIn["refreshToken"].(string)
+	refresh := func(presented string) (*http.Response, map[string]any) {
+		return fx.call(http.MethodPost, oauthProject+"/refresh", "", map[string]string{"refreshToken": presented})
+	}
+	_, rotated := refresh(first)
+	second, _ := rotated["refreshToken"].(string)
+
+	resp, body := fx.call(http.MethodPatch, userPath, accessTokenOf(rotated),
+		map[string]string{"password": "Another-passw0rd!", "currentPassword": oauthPassword})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("password change: %d %v", resp.StatusCode, body)
+	}
+
+	for name, presented := range map[string]string{"the rotated token": first, "its successor": second} {
+		if resp, body := refresh(presented); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s after a password change: %d %v, want 401", name, resp.StatusCode, body)
+		}
 	}
 }
 

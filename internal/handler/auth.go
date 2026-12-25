@@ -644,10 +644,11 @@ func (h *AuthHandler) exchangeRefreshToken(r *http.Request, projectID, refreshTo
 		return nil, status, perr
 	}
 	hash := token.Hash(refreshToken)
-	successor, successorHash, err := token.New()
+	successors, err := h.successorsOf(refreshToken)
 	if err != nil {
 		return nil, 500, errRefreshTokenStore
 	}
+	successor, successorHash := successors[0], token.Hash(successors[0])
 
 	// With a custom_access_token hook the claims are built before the rotation,
 	// so no hook call holds the token's row lock and a pool connection.
@@ -678,8 +679,7 @@ func (h *AuthHandler) exchangeRefreshToken(r *http.Request, projectID, refreshTo
 	var refusal refreshRefusal
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		code, rejectErr := rejectDeadRefreshToken(ctx, db, hash)
-		return nil, code, rejectErr
+		return h.deadRefresh(r, db, projectID, hash, successors)
 	case errors.Is(err, store.ErrNoAccount):
 		return nil, 401, errInvalidRefreshToken
 	case errors.As(err, &refusal):

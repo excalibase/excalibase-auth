@@ -197,14 +197,15 @@ func TestIntegration_FullAuthFlow(t *testing.T) {
 	decodeJSON(resp, &refreshResp)
 	newRefreshToken := refreshResp["refreshToken"].(string)
 
-	// 5. Old refresh token revoked
+	// 5. Repeated at once, the old token answers the same successor
 	resp = postJSON(srv, "/auth/test-org/test-project/refresh", map[string]string{
 		"refreshToken": refreshToken,
 	})
-	if resp.StatusCode != 401 {
-		t.Errorf("old refresh should be revoked, got %d", resp.StatusCode)
+	var repeatResp map[string]interface{}
+	decodeJSON(resp, &repeatResp)
+	if repeatResp["refreshToken"] != newRefreshToken {
+		t.Errorf("a repeat must not issue another refresh token, got %d", resp.StatusCode)
 	}
-	resp.Body.Close()
 
 	// 6. Logout
 	resp = postJSON(srv, "/auth/test-org/test-project/logout", map[string]string{
@@ -360,7 +361,8 @@ func TestIntegration_TokenGrant_RefreshToken(t *testing.T) {
 		t.Error("/token refresh grant should return accessToken")
 	}
 
-	// old refresh token must be revoked (rotation)
+	// once its successor is used, the old refresh token is revoked (rotation)
+	rotate(t, srv, tokenResp["refreshToken"].(string))
 	resp = postJSON(srv, "/auth/test-org/test-project/token", map[string]string{
 		"grant_type":    "refresh_token",
 		"refresh_token": rt,

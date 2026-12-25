@@ -32,7 +32,7 @@ Excalibase Auth is the **multi-tenant end-user authentication service** of [Exca
 - **Dynamic pool management**: Per-project PostgreSQL connection pools, cached with TTL, auto-refreshed on credential rotation
 - **JWT (ECDSA ES256)**: Signing key fetched from provisioning vault at startup; tokens carry `userId`, `projectId`, `role` claims
 - **Automatic migrations**: Embedded SQL migrations via [golang-migrate](https://github.com/golang-migrate/migrate) run on first connection per project
-- **Refresh token rotation**: Old refresh tokens are revoked on use (single-use pattern)
+- **Refresh token rotation**: a refresh token is revoked on use; repeating it within 10 seconds answers the same successor, and any later reuse ends the session
 - **Lightweight**: Single static Go binary (~15MB), 64MB memory baseline
 
 ## API Endpoints

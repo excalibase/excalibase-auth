@@ -235,6 +235,27 @@ func runRefresh(t *testing.T, fx Fixture) {
 	ctx := context.Background()
 	db := fx.Store
 
+	t.Run("a successor is found only while live and young", func(t *testing.T) {
+		id, _ := newUser(t, db, "successor")
+		live, login := hash(t), session(time.Hour)
+		if err := db.InsertRefreshToken(ctx, live, id, login); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+		userID, found, err := db.LiveSuccessor(ctx, live, time.Hour)
+		if err != nil || userID != id || found.FamilyID != login.FamilyID {
+			t.Fatalf("young and live: %d %+v %v", userID, found, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if _, _, err := db.LiveSuccessor(ctx, live, time.Millisecond); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("older than the window: %v", err)
+		}
+		if err := db.RevokeRefreshFamily(ctx, login.FamilyID); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		if _, _, err := db.LiveSuccessor(ctx, live, time.Hour); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("revoked: %v", err)
+		}
+	})
 	t.Run("rotation consumes the token and keeps the session", func(t *testing.T) {
 		id, email := newUser(t, db, "rotate")
 		first, successor := hash(t), hash(t)

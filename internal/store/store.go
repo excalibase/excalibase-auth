@@ -336,6 +336,9 @@ type Store interface {
 	// the account first; its error rolls everything back. ErrNotFound means
 	// the token is unknown, expired or already used.
 	RotateRefreshToken(ctx context.Context, presented, successor string, accept func(Account) error) (Account, RefreshSession, error)
+	// LiveSuccessor is the session of a token that a rotation made less than
+	// within ago and that is still live; ErrNotFound otherwise.
+	LiveSuccessor(ctx context.Context, hash string, within time.Duration) (userID int64, session RefreshSession, err error)
 	RefreshTokenState(ctx context.Context, hash string) (RefreshState, error)
 	RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, hash string) error

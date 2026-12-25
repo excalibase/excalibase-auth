@@ -504,6 +504,30 @@ func (s *Store) rotatingAccount(ctx context.Context, tx *sql.Tx, userID int64) (
 	return read.decoded()
 }
 
+// LiveSuccessor counts the age by the database's clock, which every replica shares.
+func (s *Store) LiveSuccessor(ctx context.Context, hash string, within time.Duration) (int64, store.RefreshSession, error) {
+	var (
+		userID   int64
+		session  store.RefreshSession
+		family   string
+		signedIn sql.NullTime
+		amr      string
+	)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT user_id, family_id, expiry_date, last_auth_at, aal, amr FROM refresh_tokens
+		 WHERE token_hash = ? AND revoked = FALSE AND expiry_date > NOW(6)
+		 AND created_at > NOW(6) - INTERVAL ? MICROSECOND`,
+		hash, within.Microseconds(),
+	).Scan(&userID, &family, &session.Expiry, &signedIn, &session.AAL, &amr); err != nil {
+		return 0, store.RefreshSession{}, notFound(err)
+	}
+	session.AuthTime = signedIn.Time
+	session.AMR = store.SplitAMR(amr)
+	familyID, err := uuid.Parse(family)
+	session.FamilyID = familyID
+	return userID, session, err
+}
+
 func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.RefreshState, error) {
 	var (
 		state  store.RefreshState

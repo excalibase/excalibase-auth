@@ -155,10 +155,15 @@ func mysqlRefresh(t *testing.T, fx *integrationFixture) {
 	if jwtPayload(t, rotated["accessToken"].(string))["sub"] != accountSub(rotated) {
 		t.Fatal("refreshed token names another user")
 	}
+	repeated := tokenResponse(t, refreshWith(fx.srv, first), "repeat at once")
+	if repeated["refreshToken"] != successor {
+		t.Fatal("a repeat inside the window issued another successor")
+	}
+	latest := rotate(t, fx.srv, successor)
 	if resp := refreshWith(fx.srv, first); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("replayed token: got %d", resp.StatusCode)
 	}
-	if resp := refreshWith(fx.srv, successor); resp.StatusCode != http.StatusUnauthorized {
+	if resp := refreshWith(fx.srv, latest); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a replay must end the whole session; successor got %d", resp.StatusCode)
 	}
 	legacy := postJSON(fx.srv, mysqlProject+"/refresh", map[string]string{"refreshToken": loginForRefreshToken(t, fx.srv, "bob@mysql.test")})
