@@ -20,8 +20,10 @@ import (
 const (
 	// verificationTTL is how long a verification link stays usable.
 	verificationTTL = 24 * time.Hour
-	// resendVerificationLimit caps verification resends per address per hour.
+	// resendVerificationLimit caps verification resends per address per hour,
+	// resendPerClientLimit per calling client.
 	resendVerificationLimit  = 3
+	resendPerClientLimit     = 20
 	resendVerificationWindow = time.Hour
 )
 
@@ -182,8 +184,9 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Key on a hash so no address is held in process memory by the limiter.
-	if !h.resendThrottle.Allow(token.Hash(projectID + "|" + req.Email)) {
+	// The client first, then the address. Keys are hashes, so no address is held
+	// in process memory by the limiter.
+	if !h.resendClientThrottle.Allow(h.clientKey(r, projectID)) || !h.resendThrottle.Allow(token.Hash(projectID+"|"+req.Email)) {
 		httpError(w, errTooManyRequests.Error(), 429)
 		return
 	}
@@ -199,7 +202,9 @@ func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if db != nil && !account.EmailVerified {
-		h.sendVerification(r.Context(), db, projectID, account.ID, req.Email, h.siteURLFor(r.Context(), projectID), false)
+		h.afterAnswer(r.Context(), func(ctx context.Context) {
+			h.sendVerification(ctx, db, projectID, account.ID, req.Email, h.siteURLFor(ctx, projectID), false)
+		})
 	}
 	writeJSON(w, map[string]interface{}{"message": verificationSentMessage})
 }

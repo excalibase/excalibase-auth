@@ -78,3 +78,35 @@ func TestAllow_EvictsExpiredEntries(t *testing.T) {
 		t.Fatalf("expired entries must be evicted, %d remain", got)
 	}
 }
+
+func TestAllow_SweepsAtMostOnceAMinute(t *testing.T) {
+	th := New(1, time.Hour)
+	now := time.Now()
+	th.now = func() time.Time { return now }
+	th.Allow("first")
+	th.windows["stale"] = &window{count: 1, expiresAt: now.Add(-time.Second)}
+
+	now = now.Add(sweepEvery - time.Second)
+	th.Allow("second")
+	if _, kept := th.windows["stale"]; !kept {
+		t.Fatal("swept again within a minute")
+	}
+	now = now.Add(2 * time.Second)
+	th.Allow("third")
+	if _, kept := th.windows["stale"]; kept {
+		t.Fatal("never swept")
+	}
+}
+
+func TestAllow_HoldsNoMoreKeysThanItsBound(t *testing.T) {
+	th := New(2, time.Hour)
+	th.maxKeys = 2
+	th.Allow("a")
+	th.Allow("b")
+	if th.Allow("c") || th.size() != 2 {
+		t.Fatalf("a full map took a new key: %d", th.size())
+	}
+	if !th.Allow("a") {
+		t.Fatal("a known key lost its budget")
+	}
+}

@@ -64,10 +64,9 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Counted before the lookup so throttling behaves identically for addresses
-	// that exist and addresses that don't.
+	// that exist and addresses that don't; the client first, then the address.
 	addressKey := token.Hash(projectID + "|address|" + req.Email)
-	ipKey := token.Hash(projectID + "|ip|" + ratelimit.ClientKey(ratelimit.ClientIP(r, h.trustedProxies)))
-	if !h.forgotThrottle.Allow(addressKey) || !h.forgotThrottle.Allow(ipKey) {
+	if !h.forgotThrottle.Allow(h.clientKey(r, projectID)) || !h.forgotThrottle.Allow(addressKey) {
 		httpError(w, errTooManyRequests.Error(), 429)
 		return
 	}
@@ -83,9 +82,26 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if db != nil {
-		h.mailPasswordReset(r.Context(), db, projectID, account.ID, req.Email)
+		h.afterAnswer(r.Context(), func(ctx context.Context) {
+			h.mailPasswordReset(ctx, db, projectID, account.ID, req.Email)
+		})
 	}
 	writeJSON(w, map[string]interface{}{"message": resetSentMessage})
+}
+
+// clientKey is the throttle key of the calling client on one project.
+func (h *AuthHandler) clientKey(r *http.Request, projectID string) string {
+	return token.Hash(projectID + "|ip|" + ratelimit.ClientKey(ratelimit.ClientIP(r, h.trustedProxies)))
+}
+
+// afterAnswer runs a mail step once the request is answered.
+func (h *AuthHandler) afterAnswer(ctx context.Context, step func(context.Context)) {
+	detached := context.WithoutCancel(ctx)
+	h.dispatchMail(func() {
+		stepCtx, cancel := context.WithTimeout(detached, otpMailTimeout)
+		defer cancel()
+		step(stepCtx)
+	})
 }
 
 // mailableAccount finds who a mail is for. An error means the project database

@@ -6,8 +6,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"syscall"
 	"time"
 
 	"github.com/excalibase/auth/internal/auth"
@@ -142,7 +144,9 @@ func main() {
 
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	log.Printf("excalibase-auth starting on %s", addr)
-	if err := http.ListenAndServe(addr, r); err != nil {
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	if err := serve(stop, &http.Server{Addr: addr, Handler: r}, authHandler.DrainMail, log.Printf); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

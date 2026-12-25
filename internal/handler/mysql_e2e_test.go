@@ -64,6 +64,7 @@ func setupMySQLFixtureOn(t *testing.T, requireVerification bool, started **testm
 	mgr.SetMySQLMigrator(migrate.RunMySQL)
 	sender := &stubSender{}
 	h := NewAuthHandler(mgr, jwtSvc, 604800)
+	h.dispatchMail = func(send func()) { send() }
 	h.SetEmail(sender, "")
 	r := chi.NewRouter()
 	r.Route("/auth", h.Routes)
