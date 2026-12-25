@@ -286,6 +286,29 @@ func TestIntegration_MySQLProjectVerificationAndReset(t *testing.T) {
 	}
 }
 
+func TestIntegration_MySQLSecondSignUpChoosesThePasswordByMail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	fx, sender := setupMySQLFixture(t, true)
+	for _, password := range []string{"password123", "another-password-456"} {
+		if resp := postJSON(fx.srv, mysqlProject+"/register", map[string]string{
+			"email": "finn@mysql.test", "password": password, "fullName": "Finn",
+		}); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("register: %d", resp.StatusCode)
+		}
+	}
+	verify := verificationLinkToken(t, sender.last(t))
+	if resp, body := send(t, fx, http.MethodPost, mysqlProject+"/verify-email", "", map[string]string{"token": verify}); resp.StatusCode != http.StatusOK || body["passwordResetRequired"] != true {
+		t.Fatalf("verify: %d %v", resp.StatusCode, body)
+	}
+	for _, password := range []string{"password123", "another-password-456"} {
+		if resp := postJSON(fx.srv, mysqlProject+"/login", map[string]string{"email": "finn@mysql.test", "password": password}); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("a signed-up password signs in: %d", resp.StatusCode)
+		}
+	}
+}
+
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
