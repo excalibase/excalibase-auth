@@ -6,9 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/excalibase/auth/internal/metrics"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type versionedStore struct {
@@ -88,5 +90,22 @@ func TestAStoreEvictedDuringAFailedReadIsNotHandedOut(t *testing.T) {
 
 	if _, kept := mgr.keepUnchanged(context.Background(), "proj", record); kept {
 		t.Fatal("kept a store that was evicted")
+	}
+}
+
+// A half-finished migration stays visible to staff, once per cache time.
+func TestAKeptHalfMigratedStoreIsReportedOncePerCacheTime(t *testing.T) {
+	record := credentialRecord{Host: "h"}
+	mgr := NewManager("", nil, 0)
+	mgr.SetMigrator(func(context.Context, *pgxpool.Pool) error { return nil })
+	mgr.pools["proj"] = &poolEntry{store: versionedStore{version: 3, dirty: true}, fingerprint: record.fingerprint()}
+	before := testutil.ToFloat64(metrics.MigrationFailures.WithLabelValues("dirty"))
+
+	if _, kept := mgr.keepUnchanged(context.Background(), "proj", record); !kept {
+		t.Fatal("not kept")
+	}
+
+	if got := testutil.ToFloat64(metrics.MigrationFailures.WithLabelValues("dirty")) - before; got != 1 {
+		t.Fatalf("counted %v", got)
 	}
 }

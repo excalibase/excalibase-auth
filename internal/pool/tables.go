@@ -30,6 +30,9 @@ func (m *Manager) keepUnchanged(ctx context.Context, projectID string, record cr
 			return m.askAgainSoon(projectID, fingerprint)
 		}
 		// A half-finished migration waits for a person.
+		if dirty {
+			countDirty(projectID, version)
+		}
 		if !dirty && version < latest {
 			log.Printf("WARN: the sign-in tables of %s are at version %d of %d; opening it anew", projectID, version, latest)
 			return nil, false
