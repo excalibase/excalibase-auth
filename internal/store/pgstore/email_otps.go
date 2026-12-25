@@ -32,8 +32,8 @@ func (s *Store) SaveEmailOTP(ctx context.Context, otp store.EmailOTP, limits sto
 		return false, err
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE auth.email_otps SET consumed_at = NOW()
-		 WHERE $3 AND lower(email) = lower($1) AND code_challenge = $2 AND consumed_at IS NULL`, otp.Email, otp.CodeChallenge, mailed); err != nil {
+		"UPDATE auth.email_otps SET consumed_at = NOW() WHERE $3 AND "+sameAddress+
+			" AND code_challenge = $2 AND consumed_at IS NULL", otp.Email, otp.CodeChallenge, mailed); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx,
@@ -50,8 +50,8 @@ func (s *Store) SaveEmailOTP(ctx context.Context, otp store.EmailOTP, limits sto
 func withinOTPLimits(ctx context.Context, tx pgx.Tx, otp store.EmailOTP, limits store.OTPLimits) (bool, error) {
 	var recent, lastHour, fromIP, mailedToday, links int
 	if err := tx.QueryRow(ctx,
-		`SELECT count(*) FILTER (WHERE lower(email) = lower($1) AND created_at > NOW() - make_interval(secs => $2)),
-		        count(*) FILTER (WHERE lower(email) = lower($1) AND created_at > NOW() - INTERVAL '1 hour'),
+		`SELECT count(*) FILTER (WHERE `+sameAddress+` AND created_at > NOW() - make_interval(secs => $2)),
+		        count(*) FILTER (WHERE `+sameAddress+` AND created_at > NOW() - INTERVAL '1 hour'),
 		        count(*) FILTER (WHERE ip = $3),
 		        count(*) FILTER (WHERE mailed),
 		        count(*) FILTER (WHERE link_user_id = $4)
@@ -72,7 +72,7 @@ const liveOTPColumns = `SELECT id, email, kind, COALESCE(link_hash, ''), COALESC
 
 const (
 	liveLinkQuery = liveOTPColumns + "link_hash = $1 AND kind = $2 FOR UPDATE"
-	liveCodeQuery = liveOTPColumns + `lower(email) = lower($1) AND kind = $2 AND attempts < $3
+	liveCodeQuery = liveOTPColumns + sameAddress + ` AND kind = $2 AND attempts < $3
 		AND code_challenge = $4 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`
 )
 
@@ -124,6 +124,9 @@ func (s *Store) SignInWithEmail(ctx context.Context, email, fullName string, all
 	}
 	defer tx.Rollback(ctx)
 
+	if err := holdAddress(ctx, tx, email); err != nil {
+		return store.Account{}, 0, err
+	}
 	claim := store.IdentityClaim{Email: email, FullName: fullName}
 	userID, verified, err := accountForAddress(ctx, tx, email)
 	outcome := store.IdentityKnown
@@ -154,32 +157,9 @@ func (s *Store) AccountByAddress(ctx context.Context, email string) (store.Accou
 	if linked, ok, err := s.linkedAccount(ctx, email); ok || err != nil {
 		return linked, err
 	}
-	rows, err := s.pool.Query(ctx, "SELECT "+accountColumns+`, email = $1 FROM auth.users
-		WHERE lower(email) = lower($1) ORDER BY email = $1 DESC, id LIMIT 2`, email)
-	if err != nil {
-		return store.Account{}, err
-	}
-	defer rows.Close()
-	var (
-		accounts []store.Account
-		matches  []store.AddressMatch
-	)
-	for rows.Next() {
-		var account store.Account
-		var exact bool
-		if err := rows.Scan(append(accountFields(&account), &exact)...); err != nil {
-			return store.Account{}, err
-		}
-		accounts = append(accounts, account)
-		matches = append(matches, store.AddressMatch{ID: account.ID, Exact: exact})
-	}
-	if err := rows.Err(); err != nil {
-		return store.Account{}, err
-	}
-	if _, err := store.PickAddressMatch(matches, store.ErrNotFound); err != nil {
-		return store.Account{}, err
-	}
-	return accounts[0], nil
+	account, err := accountBySpelling(ctx, s.pool, email, "")
+	account.Address = account.Email
+	return account, err
 }
 
 // linkedAccount is the account an address was linked to, read as a sign-in reads it.
@@ -194,6 +174,11 @@ func (s *Store) linkedAccount(ctx context.Context, email string) (store.Account,
 		return store.Account{}, ok, err
 	}
 	account, err := scanAccount(tx.QueryRow(ctx, "SELECT "+accountColumns+" FROM auth.users WHERE id = $1", match.ID))
+	if err != nil {
+		return account, true, err
+	}
+	err = tx.QueryRow(ctx, "SELECT COALESCE(email, '') FROM auth.identities WHERE provider = $1 AND subject = $2",
+		store.EmailProvider, store.AddressKey(email)).Scan(&account.Address)
 	return account, true, err
 }
 

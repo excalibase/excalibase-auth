@@ -120,8 +120,8 @@ func mysqlSignUpAndSignIn(t *testing.T, fx *integrationFixture) {
 	}
 	if resp := postJSON(fx.srv, mysqlProject+"/register", map[string]string{
 		"email": "ALICE@mysql.test", "password": "password123", "fullName": "Upper",
-	}); resp.StatusCode != http.StatusCreated {
-		t.Fatalf("differently cased address (a new account, as on Postgres): got %d", resp.StatusCode)
+	}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("differently cased address (the same account): got %d, want 409", resp.StatusCode)
 	}
 
 	if resp := postJSON(fx.srv, mysqlProject+"/login", map[string]string{

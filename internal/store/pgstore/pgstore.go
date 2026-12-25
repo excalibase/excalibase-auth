@@ -46,39 +46,89 @@ func notFound(err error) error {
 	return err
 }
 
+// sameAddress matches $1 in any spelling of its ASCII letters. The first half
+// uses the index on lower(email); the second, under the C collation, keeps
+// Unicode folding (the Kelvin sign, dotted I) from joining two addresses.
+const sameAddress = `lower(email) = lower($1::text) AND lower(email COLLATE "C") = lower($1::text COLLATE "C")`
+
+// holdAddress makes whoever creates or moves an account to an address, in any
+// spelling, wait for the one before. Taken first in its transaction.
+func holdAddress(ctx context.Context, tx pgx.Tx, email string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('excalibase.auth.address:' || $1::text, 0))",
+		store.AddressKey(email))
+	return err
+}
+
+// InsertUser creates the account unless the address, in any spelling, is taken.
 func (s *Store) InsertUser(ctx context.Context, email, passwordHash, fullName string) (int64, bool, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users (email, password, full_name, role, enabled, created_at, updated_at)
-		 SELECT $1, $2, $3, 'user', true, NOW(), NOW()
-		 WHERE NOT EXISTS (SELECT 1 FROM auth.identities WHERE provider = $4 AND subject = $5)
-		 ON CONFLICT (email) DO NOTHING RETURNING id`,
-		email, passwordHash, fullName, store.EmailProvider, store.AddressKey(email),
-	).Scan(&id)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := holdAddress(ctx, tx, email); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, insertUser, email, passwordHash, fullName, store.EmailProvider, store.AddressKey(email)).Scan(&id)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	return id, err == nil, err
 }
 
-func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, error) {
-	var id int64
+const insertUser = `INSERT INTO auth.users (email, password, full_name, role, enabled, created_at, updated_at)
+	SELECT $1::text, $2, $3, 'user', true, NOW(), NOW()
+	WHERE NOT EXISTS (SELECT 1 FROM auth.identities WHERE provider = $4 AND subject = $5)
+	AND NOT EXISTS (SELECT 1 FROM auth.users WHERE ` + sameAddress + `)
+	ON CONFLICT (email) DO NOTHING RETURNING id`
+
+func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, string, error) {
+	var account store.Account
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx,
-			`UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW()
-			 WHERE email = $1 AND email_verified = false RETURNING id`,
-			email, passwordHash, fullName,
-		).Scan(&id); err != nil {
-			return notFound(err)
+		var err error
+		if account, err = accountBySpelling(ctx, tx, email, " FOR UPDATE"); err != nil {
+			return err
+		}
+		if account.EmailVerified {
+			return store.ErrNotFound
+		}
+		if _, err := tx.Exec(ctx, "UPDATE auth.users SET password = $2, full_name = $3, updated_at = NOW() WHERE id = $1",
+			account.ID, passwordHash, fullName); err != nil {
+			return err
 		}
 		// With the password, so the old one's sessions never outlive it.
-		return endSessionsAndLinks(ctx, tx, id)
+		return endSessionsAndLinks(ctx, tx, account.ID)
 	})
-	return id, err
+	if err != nil {
+		return 0, "", err
+	}
+	return account.ID, account.Email, nil
 }
 
+// accountBySpelling is the account of exactly this address, else the only one
+// with it in another spelling; two such are nobody.
+func accountBySpelling(ctx context.Context, db querier, email, lock string) (store.Account, error) {
+	rows, err := db.Query(ctx, "SELECT "+accountColumns+", email = $1::text FROM auth.users WHERE "+sameAddress+
+		" ORDER BY email = $1::text DESC, id LIMIT 2"+lock, email)
+	if err != nil {
+		return store.Account{}, err
+	}
+	defer rows.Close()
+	var matches []store.SpelledAccount
+	for rows.Next() {
+		var match store.SpelledAccount
+		if err := rows.Scan(append(accountFields(&match.Account), &match.Exact)...); err != nil {
+			return store.Account{}, err
+		}
+		matches = append(matches, match)
+	}
+	if err := rows.Err(); err != nil {
+		return store.Account{}, err
+	}
+	return store.PickSpelled(matches)
+}
+
+// AccountByEmail takes the exact address, else the single one in another spelling.
 func (s *Store) AccountByEmail(ctx context.Context, email string) (store.Account, error) {
-	return scanAccount(s.pool.QueryRow(ctx, "SELECT "+accountColumns+" FROM users WHERE email = $1", email))
+	return accountBySpelling(ctx, s.pool, email, "")
 }
 
 // accountColumns reads an account; a provider-made account has no password.

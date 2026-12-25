@@ -162,12 +162,15 @@ func TestIdentityKey(t *testing.T) {
 	for name, other := range map[string]string{
 		"another project":  IdentityKey("proj-b", "alice@example.com"),
 		"another address":  IdentityKey("proj-a", "bob@example.com"),
-		"another spelling": IdentityKey("proj-a", "Alice@example.com"),
+		"a Kelvin sign":    IdentityKey("proj-a", "alice@example.\u212aom"),
 		"a moved boundary": IdentityKey("proj-", "aalice@example.com"),
 	} {
 		if other == a {
 			t.Errorf("%s must have its own key", name)
 		}
+	}
+	if IdentityKey("proj-a", "Alice@Example.com") != a {
+		t.Error("another spelling of the address must share its key")
 	}
 	for _, blank := range []string{"", "   "} {
 		if IdentityKey("proj-a", blank) != "" {

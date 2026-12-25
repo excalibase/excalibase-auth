@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -230,10 +231,18 @@ func (h *AuthHandler) mayChangeSensitive(w http.ResponseWriter, r *http.Request,
 		httpError(w, codeReauthRequired, http.StatusForbidden)
 		return false
 	}
-	if update.request.Password != nil && !recent && !h.currentPasswordMatches(w, r, update, account) {
+	if update.request.Password != nil && !recent && !h.currentPasswordMatches(w, r, update, markShared(r.Context(), db, account)) {
 		return false
 	}
 	return update.email == "" || linkable(w, r, db, account.ID)
+}
+
+// markShared says whether the account's address is one of an older pair. A
+// lookup that fails counts as shared: the wrong passwords counted then stay.
+func markShared(ctx context.Context, db store.Store, account store.Account) store.Account {
+	spelled, err := db.AccountByEmail(ctx, account.Email)
+	account.SharedAddress = err != nil || spelled.SharedAddress
+	return account
 }
 
 // currentPasswordMatches checks the current password under the address's
@@ -262,7 +271,8 @@ func (h *AuthHandler) currentPasswordMatches(w http.ResponseWriter, r *http.Requ
 		writeHashFailure(w, r, err)
 		return false
 	}
-	if check != nil {
+	// A right password on a shared address leaves the count: see authenticate.
+	if check != nil && (!matched || !account.SharedAddress) {
 		check.Settle(matched)
 	}
 	if !matched {

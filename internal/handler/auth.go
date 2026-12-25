@@ -460,14 +460,14 @@ func insertUser(ctx context.Context, db store.Store, req domain.RegisterRequest,
 // fresh link verifies the address, and the password is chosen through a reset
 // mail. Past the address's count the sign-up changes nothing.
 func (h *AuthHandler) signUpAgain(ctx context.Context, db store.Store, projectID string, req domain.RegisterRequest, siteURL string) {
-	if !h.againThrottle.Allow(token.Hash(projectID + "|" + req.Email)) {
+	if !h.againThrottle.Allow(token.Hash(projectID + "|" + store.AddressKey(req.Email))) {
 		return
 	}
-	userID, err := db.ReplaceUnverified(ctx, req.Email, unprovenHashMarker, req.FullName)
+	userID, address, err := db.ReplaceUnverified(ctx, req.Email, unprovenHashMarker, req.FullName)
 	if err != nil {
 		return
 	}
-	h.sendVerification(ctx, db, projectID, userID, req.Email, siteURL, false)
+	h.sendVerification(ctx, db, projectID, userID, address, siteURL, false)
 }
 
 // writeRegisterAccepted answers a verification-required sign-up. It carries
@@ -563,7 +563,13 @@ func (h *AuthHandler) authenticate(ctx context.Context, accounts accountLookup, 
 	if checkErr != nil {
 		return store.Account{}, 503, errHashingBusy
 	}
-	middleware.PasswordChecked(ctx, err == nil && matched)
+	// Where two accounts share an address they share its count, so a right
+	// password for one must not clear the wrong ones tried against the other.
+	if matched && user.SharedAddress {
+		middleware.PasswordCheckedUncounted(ctx)
+	} else {
+		middleware.PasswordChecked(ctx, err == nil && matched)
+	}
 	if err != nil || !matched {
 		return store.Account{}, 401, errInvalidCredentials
 	}

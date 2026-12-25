@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/excalibase/auth/internal/store"
 	"net"
 	"net/http"
 	"strconv"
@@ -119,14 +120,14 @@ func ClientKey(ip string) string {
 // IdentityKey derives a stable, non-reversible limiter key for one sign-in
 // address of one project. The digest is what gets stored and what any
 // diagnostic could safely reference; the raw address never leaves the request.
-// The address is taken exactly as the account lookup compares it, so each
-// account has its own count. A blank address yields an empty key, which callers
+// Capital letters are folded as the account lookup folds them, so every
+// spelling of an address shares one count. A blank address yields an empty key, which callers
 // must refuse.
 func IdentityKey(projectID, address string) string {
 	if strings.TrimSpace(address) == "" {
 		return ""
 	}
 	// The length keeps one pair from spelling another.
-	sum := sha256.Sum256([]byte(strconv.Itoa(len(projectID)) + ":" + projectID + address))
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(projectID)) + ":" + projectID + store.AddressKey(address)))
 	return hex.EncodeToString(sum[:])
 }

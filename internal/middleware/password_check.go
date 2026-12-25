@@ -138,6 +138,14 @@ func PasswordChecked(ctx context.Context, matched bool) {
 	}
 }
 
+// PasswordCheckedUncounted settles the check held for this request without
+// counting it either way: the place is given back and earlier failures stay.
+func PasswordCheckedUncounted(ctx context.Context) {
+	if check, ok := ctx.Value(passwordCheckKey{}).(*PasswordCheck); ok {
+		check.Close()
+	}
+}
+
 // BeginPasswordCheck admits one check of a project's address, under the lock
 // sign-in uses. When it may not run it has written the refusal.
 func (rl *RateLimits) BeginPasswordCheck(w http.ResponseWriter, r *http.Request, route, projectID, address string) (*PasswordCheck, bool) {

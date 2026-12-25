@@ -75,7 +75,8 @@ func changeMail(ctx context.Context, tx pgx.Tx, change store.EmailChange, perPro
 	var held bool
 	var sent int
 	err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM auth.users WHERE lower(email) = lower($2) AND id <> $1
+		`SELECT EXISTS (SELECT 1 FROM auth.users WHERE lower(email) = lower($2::text) AND id <> $1
+		                AND lower(email COLLATE "C") = lower($2::text COLLATE "C")
 		                AND ((email_verified AND email_verified_at IS NOT NULL) OR NOT enabled))
 		     OR EXISTS (SELECT 1 FROM auth.identities WHERE provider = $3 AND subject = $4 AND user_id <> $1),
 		        (SELECT count(*) FROM auth.email_change_tokens WHERE mailed AND created_at > NOW() - INTERVAL '1 day')`,
@@ -94,7 +95,16 @@ func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash 
 	}
 	defer tx.Rollback(ctx)
 
-	// The account first: see lock_order_test.go.
+	// The address first, then the account: see lock_order_test.go. The request's
+	// address never changes, so it may be read before either is held.
+	var asked string
+	if err := tx.QueryRow(ctx, "SELECT new_email FROM auth.email_change_tokens WHERE token_hash = $1 AND user_id = $2",
+		tokenHash, userID).Scan(&asked); err != nil {
+		return store.ChangedEmail{}, notFound(err)
+	}
+	if err := holdAddress(ctx, tx, asked); err != nil {
+		return store.ChangedEmail{}, err
+	}
 	if err := lockAccount(ctx, tx, userID); err != nil {
 		return store.ChangedEmail{}, err
 	}

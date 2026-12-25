@@ -65,7 +65,7 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 
 	// Counted before the lookup so throttling behaves identically for addresses
 	// that exist and addresses that don't; the client first, then the address.
-	addressKey := token.Hash(projectID + "|address|" + req.Email)
+	addressKey := token.Hash(projectID + "|address|" + store.AddressKey(req.Email))
 	if !h.forgotThrottle.Allow(h.clientKey(r, projectID)) || !h.forgotThrottle.Allow(addressKey) {
 		httpError(w, errTooManyRequests.Error(), 429)
 		return
@@ -83,7 +83,7 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if db != nil {
 		h.afterAnswer(r.Context(), func(ctx context.Context) {
-			h.mailPasswordReset(ctx, db, projectID, account.ID, req.Email)
+			h.mailPasswordReset(ctx, db, projectID, account.ID, account.Email)
 		})
 	}
 	writeJSON(w, map[string]interface{}{"message": resetSentMessage})

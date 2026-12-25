@@ -26,6 +26,9 @@ func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.Iden
 	}
 	defer tx.Rollback(ctx)
 
+	if err := holdAddress(ctx, tx, claim.Email); err != nil {
+		return result, err
+	}
 	guest, err := linkTargetGuest(tx.QueryRow(ctx, linkTargetLockedQuery, userID))
 	if err != nil {
 		return result, err
@@ -129,8 +132,8 @@ func linkTargetGuest(row pgx.Row) (bool, error) {
 // disabled one answers to, and deletes the unproven accounts answering to it.
 func claimAddress(ctx context.Context, tx pgx.Tx, userID int64, email string) ([]int64, error) {
 	rows, err := tx.Query(ctx,
-		`SELECT id, (email_verified AND email_verified_at IS NOT NULL) OR NOT enabled FROM auth.users
-		 WHERE lower(email) = lower($1) FOR UPDATE`, email)
+		"SELECT id, (email_verified AND email_verified_at IS NOT NULL) OR NOT enabled FROM auth.users WHERE "+
+			sameAddress+" FOR UPDATE", email)
 	if err != nil {
 		return nil, err
 	}

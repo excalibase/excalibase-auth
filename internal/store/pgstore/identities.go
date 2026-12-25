@@ -15,6 +15,9 @@ func (s *Store) SignInWithIdentity(ctx context.Context, claim store.IdentityClai
 	}
 	defer tx.Rollback(ctx)
 
+	if err := holdAddress(ctx, tx, claim.Email); err != nil {
+		return store.Account{}, 0, err
+	}
 	userID, outcome, err := resolveIdentity(ctx, tx, claim, allowCreate)
 	if err != nil {
 		return store.Account{}, 0, err
@@ -75,8 +78,8 @@ func accountForAddress(ctx context.Context, tx pgx.Tx, email string) (int64, boo
 		return linked.ID, linked.Verified, err
 	}
 	rows, err := tx.Query(ctx,
-		`SELECT id, email = $1, email_verified AND email_verified_at IS NOT NULL, enabled FROM auth.users
-		 WHERE lower(email) = lower($1) ORDER BY email = $1 DESC, id LIMIT 2 FOR UPDATE`, email)
+		`SELECT id, email = $1::text, email_verified AND email_verified_at IS NOT NULL, enabled FROM auth.users
+		 WHERE `+sameAddress+` ORDER BY email = $1::text DESC, id LIMIT 2 FOR UPDATE`, email)
 	if err != nil {
 		return 0, false, err
 	}
@@ -130,8 +133,8 @@ func linkedAddress(ctx context.Context, tx pgx.Tx, email string, forUpdate bool)
 func provenElsewhere(ctx context.Context, tx pgx.Tx, linkedTo int64, email string) error {
 	var other bool
 	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM auth.users WHERE lower(email) = lower($1) AND id <> $2
-		 AND email_verified AND email_verified_at IS NOT NULL)`, email, linkedTo).Scan(&other); err != nil {
+		"SELECT EXISTS (SELECT 1 FROM auth.users WHERE "+sameAddress+
+			" AND id <> $2 AND email_verified AND email_verified_at IS NOT NULL)", email, linkedTo).Scan(&other); err != nil {
 		return err
 	}
 	if other {
