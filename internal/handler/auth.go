@@ -75,7 +75,10 @@ type AuthHandler struct {
 	siteURL        string // fallback base for email links (AUTH_SITE_URL)
 	resendThrottle *throttle.Throttle
 	forgotThrottle *throttle.Throttle
-	hasher         passwordHasher
+	// resendClientThrottle is higher than the per-address cap: an app's server
+	// asks for many of its users.
+	resendClientThrottle *throttle.Throttle
+	hasher               passwordHasher
 
 	// corsPlatform (Studio) and corsOrigins (the project's allowlist) answer
 	// CORS on project routes; with no source no project origin is granted.
@@ -99,6 +102,7 @@ type AuthHandler struct {
 	// while no key can be derived (otpIssueKey is nil).
 	otpLimits    store.OTPLimits
 	dispatchMail func(send func())
+	mail         mailInFlight
 
 	// Account self-service (EXC-662): on for a project only when /info says so.
 	emailChangeLimits store.EmailChangeLimits
@@ -122,21 +126,22 @@ func NewAuthHandler(poolMgr *pool.Manager, jwtService *auth.JWTService, refreshE
 		againThrottle: throttle.New(signUpAgainLimit, resendVerificationWindow),
 		// Default to dropping mail so a deployment without an email path still
 		// registers users rather than failing closed on an unset dependency.
-		emailSender:        email.NoopSender{},
-		resendThrottle:     throttle.New(resendVerificationLimit, resendVerificationWindow),
-		forgotThrottle:     throttle.New(forgotPasswordLimit, forgotPasswordWindow),
-		hasher:             auth.NewHasher(auth.DefaultHashSlots, auth.DefaultHashWait),
-		oauthProviders:     defaultOAuthProviders(),
-		oauthHTTP:          &http.Client{Timeout: providerTimeout},
-		signInMaxAge:       defaultSignInMaxAge,
-		otpLimits:          defaultOTPLimits,
-		emailChangeLimits:  defaultEmailChangeLimits,
-		guestLimits:        defaultGuestLimits,
-		captchaVerifyURL:   turnstileVerifyURL,
-		guestInactiveAfter: DefaultGuestInactiveDays * 24 * time.Hour,
-		mfaLimits:          defaultMFALimits,
-		dispatchMail:       func(send func()) { go send() },
+		emailSender:          email.NoopSender{},
+		resendThrottle:       throttle.New(resendVerificationLimit, resendVerificationWindow),
+		forgotThrottle:       throttle.New(forgotPasswordLimit, forgotPasswordWindow),
+		resendClientThrottle: throttle.New(resendPerClientLimit, resendVerificationWindow),
+		hasher:               auth.NewHasher(auth.DefaultHashSlots, auth.DefaultHashWait),
+		oauthProviders:       defaultOAuthProviders(),
+		oauthHTTP:            &http.Client{Timeout: providerTimeout},
+		signInMaxAge:         defaultSignInMaxAge,
+		otpLimits:            defaultOTPLimits,
+		emailChangeLimits:    defaultEmailChangeLimits,
+		guestLimits:          defaultGuestLimits,
+		captchaVerifyURL:     turnstileVerifyURL,
+		guestInactiveAfter:   DefaultGuestInactiveDays * 24 * time.Hour,
+		mfaLimits:            defaultMFALimits,
 	}
+	h.dispatchMail = h.mail.send
 	return h
 }
 

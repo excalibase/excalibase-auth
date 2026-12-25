@@ -95,10 +95,11 @@ func claimsOf(t *testing.T, jwtString string) map[string]interface{} {
 }
 
 type verifyFixture struct {
-	srv    *httptest.Server
-	sender *stubSender
-	db     *pgxpool.Pool
-	hashes *switchableHasher
+	srv     *httptest.Server
+	sender  *stubSender
+	db      *pgxpool.Pool
+	hashes  *switchableHasher
+	handler *AuthHandler
 }
 
 // setupVerifyFixture boots Postgres plus a provisioning stub whose /info
@@ -167,6 +168,8 @@ func setupVerifyFixtureWithSite(t *testing.T, requireVerification bool, projectS
 	hashes := &switchableHasher{real: auth.NewHasher(2, time.Second)}
 	h := NewAuthHandler(poolMgr, jwtSvc, 604800).WithTrustedProxies([]*net.IPNet{loopback}).WithHasher(hashes)
 	h.SetEmail(sender, fallbackSiteURL)
+	// Mails sent after the answer are sent at once, so a test reads them right away.
+	h.dispatchMail = func(send func()) { send() }
 
 	r := chi.NewRouter()
 	r.Route("/auth", h.Routes)
@@ -183,7 +186,7 @@ func setupVerifyFixtureWithSite(t *testing.T, requireVerification bool, projectS
 		provisioning.Close()
 		pgContainer.Terminate(ctx)
 	}
-	return &verifyFixture{srv: srv, sender: sender, db: db, hashes: hashes}, cleanup
+	return &verifyFixture{srv: srv, sender: sender, db: db, hashes: hashes, handler: h}, cleanup
 }
 
 func (f *verifyFixture) register(t *testing.T, userEmail string) *http.Response {

@@ -16,18 +16,30 @@ type window struct {
 	expiresAt time.Time
 }
 
+const (
+	// sweepEvery is how often elapsed windows are dropped.
+	sweepEvery = time.Minute
+	// defaultMaxKeys is the most keys held at once.
+	defaultMaxKeys = 50_000
+)
+
 // Throttle allows at most `limit` events per `window` for each key.
 type Throttle struct {
-	mu       sync.Mutex
-	limit    int
-	duration time.Duration
-	windows  map[string]*window
+	mu        sync.Mutex
+	limit     int
+	duration  time.Duration
+	windows   map[string]*window
+	maxKeys   int
+	nextSweep time.Time
+	now       func() time.Time
 }
 
 // New returns a Throttle permitting `limit` events per `duration` per key.
-// A limit of zero or less disables throttling.
+// A limit of zero or less disables throttling. A throttle holding its maximum
+// takes no new key.
 func New(limit int, duration time.Duration) *Throttle {
-	return &Throttle{limit: limit, duration: duration, windows: make(map[string]*window)}
+	return &Throttle{limit: limit, duration: duration, windows: make(map[string]*window),
+		maxKeys: defaultMaxKeys, now: time.Now}
 }
 
 // Allow records an attempt for key and reports whether it is within budget.
@@ -38,13 +50,19 @@ func (t *Throttle) Allow(key string) bool {
 		return true
 	}
 
-	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.now()
 
-	t.evictExpired(now)
+	if !now.Before(t.nextSweep) {
+		t.evictExpired(now)
+		t.nextSweep = now.Add(min(t.duration, sweepEvery))
+	}
 
 	w, ok := t.windows[key]
+	if !ok && len(t.windows) >= t.maxKeys {
+		return false
+	}
 	if !ok || now.After(w.expiresAt) {
 		t.windows[key] = &window{count: 1, expiresAt: now.Add(t.duration)}
 		return true

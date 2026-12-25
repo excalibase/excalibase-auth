@@ -96,6 +96,8 @@ When the project requires email verification, no session is returned and the ver
 
 Verifying (`GET|POST /verify-email`) revokes every refresh token the account holds. A link from sign-up proves the password that sign-up set and answers `{"verified": true}`. A link from `/resend-verification` or from a second sign-up proves only the address: the stored password is disabled, a password-reset link is mailed, and the answer is `{"verified": true, "passwordResetRequired": true}`; the user signs in after `/reset-password`.
 
+`/resend-verification` takes 3 requests an hour per address and 20 per client address; `/forgot-password` takes 3 per address and 3 per client address.
+
 ### Login
 
 ```bash
@@ -372,7 +374,7 @@ A throttled request gets `429` with a `Retry-After` header and the body:
 
 Every rejection increments `auth_rate_limited_total{route="register|login|token"}` on `/metrics`.
 
-**Client address behind a proxy.** The TCP peer address is used unless it falls inside `TRUSTED_PROXY_CIDRS`, in which case `X-Forwarded-For` is walked from the right and the first hop that is not a trusted proxy wins. A client sending its own `X-Forwarded-For` therefore cannot pick its bucket. The forgot-password per-IP cap resolves the client the same way. Set the variable to the ingress or load-balancer address range only; leaving it empty is safe but collapses all clients behind a proxy into one bucket, and a malformed value fails startup.
+**Client address behind a proxy.** The TCP peer address is used unless it falls inside `TRUSTED_PROXY_CIDRS`, in which case `X-Forwarded-For` is walked from the right and the first hop that is not a trusted proxy wins. A client sending its own `X-Forwarded-For` therefore cannot pick its bucket. The forgot-password and resend-verification per-IP caps resolve the client the same way. Set the variable to the ingress or load-balancer address range only; leaving it empty is safe but collapses all clients behind a proxy into one bucket, and a malformed value fails startup.
 
 **Multi-replica semantics.** Auth has no database of its own (its only databases are the tenant pools the limiter protects), so with `RATE_LIMIT_DATABASE_URL` set it counts in the platform's `shared_rate_limits` table and every replica spends one budget; while that store does not answer, each replica counts on its own (metric `auth_rate_limit_store_down`) and goes back by itself. Without the DSN, counters live in each pod's memory, a client can spend up to N times each budget with N replicas, and auth logs a warning at start. See `docs/rate-limit-keys.md` for the least-privilege role and the key naming.
 
