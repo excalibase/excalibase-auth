@@ -64,6 +64,7 @@ func grantProjectCORS(w http.ResponseWriter, r *http.Request, platform map[strin
 	if platform[origin] {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 		return true
 	}
 	allowOrigin := projectGrant(r, origins, origin)
@@ -71,6 +72,8 @@ func grantProjectCORS(w http.ResponseWriter, r *http.Request, platform map[strin
 		return false
 	}
 	w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+	// So the app can tell how long a 503 or 429 asks it to wait.
+	w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 	return true
 }
 

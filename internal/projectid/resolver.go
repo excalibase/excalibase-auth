@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/excalibase/auth/internal/token"
 )
 
@@ -178,6 +179,10 @@ func (r *Resolver) fetch(ctx context.Context, id string) (string, error) {
 	case http.StatusOK:
 		return decodeKey(resp.Body, id)
 	case http.StatusNotFound:
+		// A database that is down keeps its key: the routes then say it is unavailable.
+		if down, ok := projectstate.From(resp); ok && keyShape.MatchString(down.Key) && !IsDBID(down.Key) {
+			return down.Key, nil
+		}
 		return "", ErrNotFound
 	}
 	return "", fmt.Errorf("%w: provisioning returned %d", ErrUnavailable, resp.StatusCode)

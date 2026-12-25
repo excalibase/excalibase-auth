@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/excalibase/auth/internal/token"
 )
 
@@ -128,12 +129,18 @@ func (p *ProvisioningProvider) fetch(ctx context.Context, projectID string) ([]s
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	// The marked 404 of a project that is down still carries its allowlist, so
+	// a browser app can read "unavailable"; one without it grants nothing.
+	_, down := projectstate.From(resp)
+	if !down && resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: provisioning returned %d", ErrUnavailable, resp.StatusCode)
 	}
 	var info projectInfo
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxInfoBytes)).Decode(&info); err != nil {
 		return nil, fmt.Errorf("%w: decode project info: %v", ErrUnavailable, err)
+	}
+	if down && info.CorsAllowedOrigins == nil {
+		return nil, fmt.Errorf("%w: the project is down and no list came with it", ErrUnavailable)
 	}
 	return clone(info.CorsAllowedOrigins), nil
 }

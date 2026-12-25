@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/excalibase/auth/internal/projectstate"
 	"github.com/excalibase/auth/internal/store"
 )
 
@@ -45,5 +46,17 @@ func writeStoreOutageOr(w http.ResponseWriter, err error, msg string) {
 func setRetryAfter(w http.ResponseWriter) {
 	if w.Header().Get("Retry-After") == "" {
 		w.Header().Set("Retry-After", strconv.Itoa(outageRetryAfterSeconds))
+	}
+}
+
+// setRetryAfterFor is setRetryAfter, except for a project that is down: a
+// restore takes longer, and nothing is promised of a stopped one.
+func setRetryAfterFor(w http.ResponseWriter, message string) {
+	switch message {
+	case projectstate.UnavailableMessage:
+	case projectstate.RestoringMessage:
+		w.Header().Set("Retry-After", strconv.Itoa(projectstate.RetrySeconds(message)))
+	default:
+		setRetryAfter(w)
 	}
 }
