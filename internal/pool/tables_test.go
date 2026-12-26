@@ -9,6 +9,7 @@ import (
 	"github.com/excalibase/auth/internal/metrics"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/store"
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -107,5 +108,23 @@ func TestAKeptHalfMigratedStoreIsReportedOncePerCacheTime(t *testing.T) {
 
 	if got := testutil.ToFloat64(metrics.MigrationFailures.WithLabelValues("dirty")) - before; got != 1 {
 		t.Fatalf("counted %v", got)
+	}
+}
+
+// A half-migrated MySQL project is opened again, which repairs it. The store
+// counts as fresh meanwhile: one attempt per cache time, and nobody else waits.
+func TestAKeptHalfMigratedMySQLStoreIsOpenedAgainOncePerCacheTime(t *testing.T) {
+	record := credentialRecord{Host: "h", Engine: engineMySQL}
+	mgr := NewManager("", nil, 0)
+	mgr.SetMySQLMigrator(func(context.Context, *mysql.Config) error { return nil })
+	now := time.Now()
+	mgr.SetClock(func() time.Time { return now })
+	mgr.pools["proj"] = &poolEntry{store: versionedStore{version: 3, dirty: true}, fingerprint: record.fingerprint()}
+
+	if _, kept := mgr.keepUnchanged(context.Background(), "proj", record); kept {
+		t.Fatal("kept without another attempt")
+	}
+	if age := now.Sub(mgr.pools["proj"].createdAt); age != 0 {
+		t.Fatalf("the store is %v old: every request would try again", age)
 	}
 }

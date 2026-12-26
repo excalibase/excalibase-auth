@@ -80,7 +80,7 @@ func countDirty(projectID string, version uint) {
 }
 
 // countMigrationFailure makes a project left on old tables visible to staff. A
-// dirty version is a half-finished migration that only a person can finish.
+// dirty version is a half-finished migration that could not be completed.
 func countMigrationFailure(projectID string, err error) {
 	var dirty migrate.ErrDirty
 	if !errors.As(err, &dirty) {

@@ -106,35 +106,40 @@ func runAndClose(runner *migrate.Migrate, action func(*migrate.Migrate) error) e
 	return errors.Join(actionErr, sourceErr, driverErr)
 }
 
-// RunMySQL applies pending MySQL migrations as the project's auth login. The
-// files hold several statements, so they run on a short-lived connection of
-// their own with multiStatements on; the query pool never has it.
+// RunMySQL applies pending MySQL migrations as the project's auth login.
 func RunMySQL(_ context.Context, config *mysqldriver.Config) error {
-	migrationConfig := config.Clone()
-	migrationConfig.MultiStatements = true
-	connector, err := mysqldriver.NewConnector(migrationConfig)
+	runner, driver, err := openMySQL(config)
 	if err != nil {
-		return errors.New("mysql migration connection could not be configured")
+		return dirtyWhileLocked(config, err)
+	}
+	return dirtyWhileLocked(config, runAndClose(runner, func(runner *migrate.Migrate) error {
+		return upMySQL(runner, driver, config.Addr)
+	}))
+}
+
+// openMySQL opens a runner and its driver. The files hold several statements,
+// so they run on a short-lived connection of their own with multiStatements
+// on; the query pool never has it. Closing the runner closes it.
+func openMySQL(config *mysqldriver.Config) (*migrate.Migrate, database.Driver, error) {
+	connector, err := mysqldriver.NewConnector(migrationConfig(config))
+	if err != nil {
+		return nil, nil, errors.New("mysql migration connection could not be configured")
 	}
 	db := sql.OpenDB(connector)
-	defer db.Close()
 	driver, err := migratemysql.WithInstance(db, &migratemysql.Config{
 		MigrationsTable: mysqlMigrationsTable,
 		DatabaseName:    config.DBName,
 	})
 	if err != nil {
-		return fmt.Errorf("migration driver: %w", err)
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("migration driver: %w", err)
 	}
 	runner, err := newRunner(mysqlMigrations, "mysql", driver)
 	if err != nil {
-		return err
+		_ = driver.Close()
+		return nil, nil, err
 	}
-	return runAndClose(runner, func(runner *migrate.Migrate) error {
-		if err := runner.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-			return fmt.Errorf("migrate up: %w", err)
-		}
-		return nil
-	})
+	return runner, driver, nil
 }
 
 func newRunner(dir, driverName string, driver database.Driver) (*migrate.Migrate, error) {

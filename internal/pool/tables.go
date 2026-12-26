@@ -12,7 +12,8 @@ import (
 // keepUnchanged keeps the open store of a record that did not change, unless
 // the database under it lost its sign-in tables: a restore in place can put
 // back an older database, and the announcement of it may never arrive. The
-// project is then opened anew, which migrates it.
+// project is then opened anew, which migrates it. So is a MySQL project whose
+// migration stopped halfway.
 func (m *Manager) keepUnchanged(ctx context.Context, projectID string, record credentialRecord) (store.Store, bool) {
 	fingerprint := record.fingerprint()
 	existing, ok := m.unchanged(projectID, fingerprint)
@@ -29,7 +30,13 @@ func (m *Manager) keepUnchanged(ctx context.Context, projectID string, record cr
 			log.Printf("WARN: the version of the sign-in tables of %s could not be read: %v", projectID, err)
 			return m.askAgainSoon(projectID, fingerprint)
 		}
-		// A half-finished migration waits for a person.
+		if dirty && record.Engine == engineMySQL {
+			// Opening it anew repairs it. The store counts as fresh meanwhile:
+			// one attempt per cache time, and no other request waits for it.
+			m.refreshUnchanged(projectID, fingerprint)
+			return nil, false
+		}
+		// A half-finished Postgres migration waits for a person.
 		if dirty {
 			countDirty(projectID, version)
 		}
