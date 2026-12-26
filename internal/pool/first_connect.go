@@ -73,6 +73,12 @@ func migrationOutage(projectID string, err error, answers func() bool) error {
 	return nil
 }
 
+// countDirty names a project whose sign-in tables are half migrated.
+func countDirty(projectID string, version uint) {
+	log.Printf("auth.migrate.dirty project=%s version=%d", projectID, version)
+	metrics.MigrationFailures.WithLabelValues("dirty").Inc()
+}
+
 // countMigrationFailure makes a project left on old tables visible to staff. A
 // dirty version is a half-finished migration that only a person can finish.
 func countMigrationFailure(projectID string, err error) {
@@ -81,8 +87,7 @@ func countMigrationFailure(projectID string, err error) {
 		metrics.MigrationFailures.WithLabelValues("other").Inc()
 		return
 	}
-	log.Printf("auth.migrate.dirty project=%s version=%d", projectID, dirty.Version)
-	metrics.MigrationFailures.WithLabelValues("dirty").Inc()
+	countDirty(projectID, uint(max(dirty.Version, 0)))
 }
 
 func poolAnswers(ctx context.Context, pool *pgxpool.Pool) bool {
