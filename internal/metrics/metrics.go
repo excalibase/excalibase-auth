@@ -99,7 +99,8 @@ func Middleware(next http.Handler) http.Handler {
 }
 
 // MigrationFailures counts first connects that left a project on old sign-in
-// tables; reason is dirty (half-finished, needs a person) or other (EXC-1245).
+// tables; reason is dirty (half-finished and not completed, needs a person) or
+// other (EXC-1245).
 var MigrationFailures = newMigrationFailures()
 
 func newMigrationFailures() *prometheus.CounterVec {
