@@ -436,6 +436,14 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, notFound(err)
 }
 
+func (s *Store) SessionLive(ctx context.Context, familyID uuid.UUID) (bool, error) {
+	var live bool
+	err := s.pool.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM auth.refresh_tokens WHERE family_id = $1 AND revoked = false)", familyID,
+	).Scan(&live)
+	return live, err
+}
+
 // Whatever ends a session holds its account's row first, as whatever saves one
 // does: a rotation under way finishes first and is ended with the rest.
 const (

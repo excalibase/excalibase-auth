@@ -467,12 +467,19 @@ Tokens are signed with ECDSA P-256 (ES256). The private key is fetched from the 
   "scope": "authenticated",
   "email_verified": true,
   "token_use": "access",
+  "session_id": "0b6f0c7e-8a0d-4a55-9b0f-5a8c0c1e2d3f",
   "aud": ["excalibase:my-org/my-project"],
   "iss": "excalibase",
   "iat": 1712200000,
   "exp": 1712286400
 }
 ```
+
+`session_id` names the sign-in: a refresh keeps it, api-key tokens do not carry it, and a hook cannot
+set it. Once that sign-in is ended (sign-out, password reset or change, role change, MFA reset, account
+deleted), this service's own routes answer the token `401` and `/validate` answers `"valid": false`.
+When the project database cannot be asked, the routes answer `503` and `/validate` judges the token by
+its signature. A backend that verifies tokens offline accepts it until `exp`.
 
 `role` is the default role the engine runs the request as; `allowed_roles` lists the roles the token
 may act as and always contains `role`.

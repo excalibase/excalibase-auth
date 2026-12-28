@@ -45,6 +45,10 @@ const (
 	TokenUseUserAdmin = "user_admin"
 )
 
+// sessionClaim names the sign-in a user's access token belongs to. Only auth
+// sets it, so a custom claim never takes the name.
+const sessionClaim = "session_id"
+
 // keyAdminAudiencePrefix is deliberately not the engine's "excalibase:"
 // prefix, so the engine's audience check refuses a key-admin token.
 const keyAdminAudiencePrefix = "excalibase-auth:"
@@ -85,6 +89,9 @@ type Claims struct {
 	// project-scoped entry ("<prefix><projectId>"). Populated by Sign from
 	// ProjectID; read back by Verify.
 	Audience []string `json:"aud"`
+	// SessionID is the sign-in the token belongs to (the refresh family);
+	// empty for api-key and control-plane tokens.
+	SessionID string `json:"session_id,omitempty"`
 	// TokenUse separates access credentials from refresh credentials.
 	TokenUse string `json:"token_use"`
 	// EmailVerified mirrors auth.users.email_verified so resource servers can
@@ -163,7 +170,7 @@ func (s *JWTService) Sign(claims Claims) (string, error) {
 		mc["auth_time"] = claims.AuthTime
 	}
 	for name, value := range claims.Custom {
-		if _, own := mc[name]; !own {
+		if _, own := mc[name]; !own && name != sessionClaim {
 			mc[name] = value
 		}
 	}
@@ -201,6 +208,9 @@ func (s *JWTService) claimsMap(claims Claims) jwt.MapClaims {
 	}
 	// Optional claims — only emit when set so password-flow tokens stay
 	// byte-for-byte identical to the pre-api-key behavior.
+	if claims.SessionID != "" {
+		mc[sessionClaim] = claims.SessionID
+	}
 	if claims.UserID != 0 {
 		mc["userId"] = claims.UserID
 	}
@@ -325,12 +335,14 @@ func (s *JWTService) Verify(tokenString string) (*Claims, error) {
 	expiresAt, _ := mapClaims["exp"].(float64)
 	authTime, _ := mapClaims["auth_time"].(float64)
 	email, _ := mapClaims["email"].(string)
+	sessionID, _ := mapClaims[sessionClaim].(string)
 	var isGuest *bool
 	if guest, ok := mapClaims["is_guest"].(bool); ok {
 		isGuest = &guest
 	}
 	aal, _ := mapClaims["aal"].(string)
 	return &Claims{
+		SessionID:     sessionID,
 		AAL:           aal,
 		AMR:           stringsClaim(mapClaims["amr"]),
 		Email:         email,

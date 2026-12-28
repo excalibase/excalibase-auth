@@ -631,6 +631,14 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, err
 }
 
+func (s *Store) SessionLive(ctx context.Context, familyID uuid.UUID) (bool, error) {
+	var live bool
+	err := s.db.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM refresh_tokens WHERE family_id = ? AND revoked = FALSE)", familyID.String(),
+	).Scan(&live)
+	return live, err
+}
+
 // Whatever ends a session holds its account's row first; see pgstore.
 const holdAccount = "SELECT id FROM users WHERE id = ? FOR UPDATE"
 

@@ -221,7 +221,8 @@ func newOAuthFixture(t *testing.T, record any, configure func(*pool.Manager), tu
 	return &oauthFixture{integrationFixture: &integrationFixture{srv: srv, signingKey: priv, jwtSvc: jwtSvc}, idp: idp, settings: settings, handler: h, newManager: newManager}
 }
 
-func newPostgresOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFixture {
+// startProjectPostgres starts a project's Postgres and answers its vault record.
+func startProjectPostgres(t *testing.T) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	container, err := postgres.Run(ctx, "postgres:16-alpine",
@@ -235,8 +236,16 @@ func newPostgresOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFix
 	host, _ := container.Host(ctx)
 	port, _ := container.MappedPort(ctx, "5432/tcp")
 	record := map[string]string{"host": host, "port": port.Port(), "database": "testdb", "username": "testuser", "password": "testpass"}
+	return record
+}
+
+func newPostgresOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFixture {
+	t.Helper()
+	ctx := context.Background()
+	record := startProjectPostgres(t)
+	host, port := record["host"], record["port"]
 	fx := newOAuthFixture(t, record, func(mgr *pool.Manager) { mgr.SetMigrator(migrate.Run) }, tune...)
-	direct, err := pgxpool.New(ctx, fmt.Sprintf("postgres://testuser:testpass@%s:%s/testdb?sslmode=disable", host, port.Port()))
+	direct, err := pgxpool.New(ctx, fmt.Sprintf("postgres://testuser:testpass@%s:%s/testdb?sslmode=disable", host, port))
 	if err != nil {
 		t.Fatal(err)
 	}

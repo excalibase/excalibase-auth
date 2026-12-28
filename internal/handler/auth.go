@@ -257,11 +257,11 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// A signed-in end user's identities and own account (EXC-662); each
 		// answers 404 while its method is off for the project.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveSession)
 			r.Route("/user/identities", h.IdentityRoutes)
 		})
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireUserAPI, requireEndUser)
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveSession, h.requireUserAPI, requireEndUser)
 			r.Get("/user", h.GetUser)
 			r.With(h.limit(rateLimitToken)).Patch("/user", h.UpdateUser)
 			r.With(h.limit(rateLimitToken)).Post("/user/email/confirm", h.ConfirmEmailChange)
@@ -272,14 +272,14 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		// the route registration site (instead of inside apikey.go) makes the
 		// auth requirement impossible to forget.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveKey)
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveSession, h.requireLiveKey)
 			r.Route("/api-keys", h.APIKeyRoutes)
 		})
 
 		// End-user roles (EXC-370): only the control plane's user-admin token
 		// or the project's secret-key token, checked here at registration.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireJWT(h.jwtService), h.gate())
+			r.Use(middleware.RequireJWT(h.jwtService), h.gate(), h.requireLiveSession)
 			r.Use(requireUserManager, h.requireLiveKey)
 			r.Route("/users", h.UserRoutes)
 		})
@@ -607,6 +607,12 @@ func (h *AuthHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	// An unreadable key table is not a revoke: the token is judged by its signature (EXC-1221).
 	if revoked, err := h.keyRevoked(r, claims); err == nil && revoked {
 		writeJSON(w, map[string]interface{}{"valid": false, "error": "api key revoked"})
+		return
+	}
+
+	// Likewise for the sign-in: ended is refused, unreadable is not.
+	if ended, err := h.sessionEnded(r, claims); err == nil && ended {
+		writeJSON(w, map[string]interface{}{"valid": false, "error": "session ended"})
 		return
 	}
 
@@ -1022,6 +1028,7 @@ func (h *AuthHandler) signSession(r *http.Request, projectID string, claims auth
 	if labels.mfa || store.LevelOf(session.AAL) == store.AAL2 {
 		claims.AAL, claims.AMR = assuranceClaims(session)
 	}
+	claims.SessionID = session.FamilyID.String()
 	accessToken, err := h.jwtService.Sign(claims)
 	if err != nil {
 		return nil, err
