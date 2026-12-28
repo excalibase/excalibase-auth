@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/excalibase/auth/internal/auth"
+	"github.com/excalibase/auth/internal/endedsessions"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/testmysql"
@@ -35,19 +37,25 @@ const (
 // account routes, guests and second factors on.
 type sessionsEnv struct {
 	*integrationFixture
-	sender *stubSender
-	base   string
+	sender   *stubSender
+	platform *fakePlatform
+	base     string
+	mgr      *pool.Manager
+	// serviceKey is the secret-key token the admin routes take.
+	serviceKey          string
+	requireVerification *atomic.Bool
 }
 
 func newSessionsEnv(t *testing.T, engine string) *sessionsEnv {
 	t.Helper()
 	record, connStr := sessionsDatabase(t, engine)
+	requireVerification := &atomic.Bool{}
 	provisioning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/info") {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"projectId": "test-project", "orgSlug": "test-org", "siteUrl": "https://site.test",
-				"userApiEnabled": true, "mfaEnabled": true, "guestSignInEnabled": true,
+				"requireEmailVerification": requireVerification.Load(), "userApiEnabled": true, "mfaEnabled": true, "guestSignInEnabled": true,
 			})
 			return
 		}
@@ -65,6 +73,11 @@ func newSessionsEnv(t *testing.T, engine string) *sessionsEnv {
 	mgr.SetSSLMode("disable")
 	mgr.SetMigrator(migrate.Run)
 	mgr.SetMySQLMigrator(migrate.RunMySQL)
+	platform := &fakePlatform{}
+	platformServer := httptest.NewServer(platform)
+	t.Cleanup(platformServer.Close)
+	lister := endedsessions.New(platformServer.URL, token.Literal("test-pat"), time.Hour)
+	mgr.SetSessionListing(lister.Lifetime(), lister.List)
 	sender := &stubSender{}
 	h := NewAuthHandler(mgr, jwtSvc, 604800)
 	h.dispatchMail = func(send func()) { send() }
@@ -74,7 +87,7 @@ func newSessionsEnv(t *testing.T, engine string) *sessionsEnv {
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	fx := &integrationFixture{srv: srv, signingKey: priv, jwtSvc: jwtSvc, connStr: connStr}
-	return &sessionsEnv{integrationFixture: fx, sender: sender, base: "/auth/test-org/test-project"}
+	return &sessionsEnv{integrationFixture: fx, sender: sender, platform: platform, mgr: mgr, requireVerification: requireVerification, base: "/auth/test-org/test-project"}
 }
 
 // sessionsDatabase starts a project database and returns the vault record of it.

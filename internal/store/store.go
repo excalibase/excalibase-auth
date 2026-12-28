@@ -511,5 +511,9 @@ type Store interface {
 	// is not there at all (a database being restored) is not.
 	APIKeyRevoked(ctx context.Context, id int64) (bool, error)
 
+	// SetSessionListing sets who is told of the sign-ins an ending ends. It is
+	// set before the store is used.
+	SetSessionListing(listing SessionListing)
+
 	Close()
 }

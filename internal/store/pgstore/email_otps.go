@@ -117,7 +117,15 @@ func (s *Store) RedeemEmailOTP(ctx context.Context, lookup store.OTPLookup, limi
 	return otp, nil
 }
 
-func (s *Store) SignInWithEmail(ctx context.Context, email, fullName string, allowCreate bool) (store.Account, store.IdentityOutcome, error) {
+func (s *Store) SignInWithEmail(ctx context.Context, email, fullName string, allowCreate bool) (account store.Account, outcome store.IdentityOutcome, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		account, outcome, err = s.signInWithEmail(ctx, email, fullName, allowCreate)
+		return err
+	})
+	return account, outcome, err
+}
+
+func (s *Store) signInWithEmail(ctx context.Context, email, fullName string, allowCreate bool) (store.Account, store.IdentityOutcome, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return store.Account{}, 0, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
@@ -140,7 +148,7 @@ func (s *Store) SignInWithEmail(ctx context.Context, email, fullName string, all
 	case err != nil:
 		return store.Account{}, 0, err
 	case !verified:
-		userID, err = takeOver(ctx, tx, userID, claim)
+		userID, err = s.takeOver(ctx, tx, userID, claim)
 		outcome = store.IdentityTookOver
 	}
 	if err != nil {

@@ -88,7 +88,15 @@ func changeMail(ctx context.Context, tx pgx.Tx, change store.EmailChange, perPro
 	return store.EmailChangeMail{Notice: notice, Link: notice && !held}, nil
 }
 
-func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
+func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (changed store.ChangedEmail, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		changed, err = s.confirmEmailChange(ctx, userID, tokenHash)
+		return err
+	})
+	return changed, err
+}
+
+func (s *Store) confirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return store.ChangedEmail{}, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
@@ -126,7 +134,7 @@ func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash 
 	if err := releaseOwnLinkedAddress(ctx, tx, changed); err != nil {
 		return store.ChangedEmail{}, err
 	}
-	if changed.Replaced, err = claimAddress(ctx, tx, changed.UserID, changed.NewEmail); err != nil {
+	if changed.Replaced, err = s.claimAddress(ctx, tx, changed.UserID, changed.NewEmail); err != nil {
 		return store.ChangedEmail{}, referenced(err)
 	}
 	if _, err := tx.Exec(ctx,

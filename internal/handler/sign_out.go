@@ -35,7 +35,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		h.logoutLocal(w, r, req.RefreshToken)
 	case scopeOthers, scopeGlobal:
 		scoped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.logoutScoped(w, r, scope, req.RefreshToken) })
-		h.requireUserAPI(middleware.RequireJWT(h.jwtService)(requireEndUser(scoped))).ServeHTTP(w, r)
+		h.requireUserAPI(middleware.RequireJWT(h.jwtService)(h.requireLiveSession(requireEndUser(scoped)))).ServeHTTP(w, r)
 	default:
 		httpError(w, codeInvalidScope, http.StatusBadRequest)
 	}

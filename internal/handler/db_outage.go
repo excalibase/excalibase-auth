@@ -13,9 +13,14 @@ import (
 // project database is unreachable.
 const outageRetryAfterSeconds = 5
 
+var errSessionsNotListed = errors.New("signed-in devices could not be ended; try again")
+
 // storeFailure is the status and message for a store error that is not a
 // missing row: an unreachable database is 503, anything else the given failure.
 func storeFailure(err error, status int, message error) (int, error) {
+	if errors.Is(err, store.ErrSessionsNotListed) {
+		return http.StatusServiceUnavailable, errSessionsNotListed
+	}
 	if store.IsOutage(err) {
 		return http.StatusServiceUnavailable, errProjectDBUnavailable
 	}
@@ -35,6 +40,10 @@ var errInternal = errors.New("internal error")
 
 // writeStoreOutageOr answers an outage as 503 and any other store error as a 500 with msg.
 func writeStoreOutageOr(w http.ResponseWriter, err error, msg string) {
+	if errors.Is(err, store.ErrSessionsNotListed) {
+		httpError(w, errSessionsNotListed.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if store.IsOutage(err) {
 		httpError(w, errProjectDBUnavailable.Error(), http.StatusServiceUnavailable)
 		return

@@ -477,9 +477,33 @@ Tokens are signed with ECDSA P-256 (ES256). The private key is fetched from the 
 
 `session_id` names the sign-in: a refresh keeps it, api-key tokens do not carry it, and a hook cannot
 set it. Once that sign-in is ended (sign-out, password reset or change, role change, MFA reset, account
-deleted), this service's own routes answer the token `401` and `/validate` answers `"valid": false`.
-When the project database cannot be asked, the routes answer `503` and `/validate` judges the token by
-its signature. A backend that verifies tokens offline accepts it until `exp`.
+deleted), this service's account routes, `/logout?scope=global` and `/logout?scope=others` included,
+answer the token `401` and `/validate` answers `"valid": false`. Signing out one device
+(`/logout` with its refresh token) answers as before, also when repeated. When the project database
+cannot be asked, the routes answer `503` and `/validate` judges the token by its signature, after up
+to 3 seconds if the database is silent. A token issued by an earlier release has no `session_id` and
+is not refused by any of these until `exp`. A backend that verifies tokens offline accepts any token
+until `exp`.
+
+So that the platform's own services refuse it too, auth posts the ids of the sign-ins an action ends
+to `POST {PROVISIONING_URL}/ended-sessions` (`{"projectId","sessionIds","expiresAt"}`, expiring five
+minutes after `ACCESS_TTL`; the service token needs `sessions:end`), before the action is carried out:
+while the platform is asked, no transaction, row or database connection is held, and a sign-in made
+meanwhile is listed and ended too.
+If the list cannot be written, the sign-ins are not ended here and the action answers `503`, "try
+again" (a reset or verification link stays usable). Not everything is undone: a name or metadata sent
+with a new password is already saved, and an emailed code or provider sign-in that would have taken an
+account over is spent. The platform may still have taken the list or part of it (a late answer, a
+later batch refused, a commit the database refused): its services then refuse those sign-ins until
+the action succeeds or the user signs in again. Once the platform has been asked, the action is
+finished even if the caller hangs up.
+
+Each post waits up to 3 seconds and carries 500 ids. After 4 such questions with new sign-ins each
+time, the fifth is asked with the account held, so nobody signs in to it meanwhile. Two endings go
+through whatever the list says and log `auth.sessions.not_listed`: signing out one device, and the
+revoke that follows a replayed refresh token. A second sign-up on an unproven address answers as
+always and, unlisted, changes nothing. A platform with no such route (`404`) is logged, counted
+(`auth_ended_sessions_unsupported_total`) and carried on with.
 
 `role` is the default role the engine runs the request as; `allowed_roles` lists the roles the token
 may act as and always contains `role`.
