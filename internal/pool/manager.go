@@ -18,6 +18,7 @@ import (
 	"github.com/excalibase/auth/internal/store/pgstore"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 )
@@ -99,6 +100,8 @@ type Manager struct {
 	reachable       func(ctx context.Context, pool *pgxpool.Pool) bool
 	opening         singleflight.Group
 	now             func() time.Time // clock for the project-info cache
+	// listingFor tells the platform of a project's ended sign-ins; nil tells nobody.
+	listingFor func(projectID string) store.SessionListing
 	// evictions counts Evict and EvictAll calls: a read that began before one
 	// must not be cached after it (see evict.go).
 	evictions uint64
@@ -144,6 +147,17 @@ func NewManager(provisioningURL string, tokens token.Source, ttl time.Duration) 
 		mysqlOpener:     openMySQLStore,
 		reachable:       poolAnswers,
 		sslMode:         defaultTenantSSLMode,
+	}
+}
+
+// SetSessionListing sets who is told of the sign-ins that end on any
+// project's database; lifetime is store.SessionListing's. Set it before the
+// first store is opened.
+func (m *Manager) SetSessionListing(lifetime time.Duration, list func(ctx context.Context, projectID string, sessionIDs []uuid.UUID) error) {
+	m.listingFor = func(projectID string) store.SessionListing {
+		return store.SessionListing{Lifetime: lifetime, List: func(ctx context.Context, sessionIDs []uuid.UUID) error {
+			return list(ctx, projectID, sessionIDs)
+		}}
 	}
 }
 
@@ -238,6 +252,9 @@ func (m *Manager) createStoreOnce(ctx context.Context, orgSlug, projectID string
 	opened, err := m.openStore(ctx, projectID, record)
 	if err != nil {
 		return nil, false, err
+	}
+	if m.listingFor != nil {
+		opened.SetSessionListing(m.listingFor(projectID))
 	}
 
 	m.mu.Lock()

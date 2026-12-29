@@ -364,6 +364,9 @@ type Store interface {
 	// within ago and that is still live; ErrNotFound otherwise.
 	LiveSuccessor(ctx context.Context, hash string, within time.Duration) (userID int64, session RefreshSession, err error)
 	RefreshTokenState(ctx context.Context, hash string) (RefreshState, error)
+	// SessionLive is whether the family still has a refresh token that was not
+	// revoked: false once the sign-in was ended or its account is gone.
+	SessionLive(ctx context.Context, familyID uuid.UUID) (bool, error)
 	RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, hash string) error
 	RevokeUserRefreshTokens(ctx context.Context, userID int64) error
@@ -507,6 +510,10 @@ type Store interface {
 	// APIKeyRevoked reports whether the key is on record as revoked. A key that
 	// is not there at all (a database being restored) is not.
 	APIKeyRevoked(ctx context.Context, id int64) (bool, error)
+
+	// SetSessionListing sets who is told of the sign-ins an ending ends. It is
+	// set before the store is used.
+	SetSessionListing(listing SessionListing)
 
 	Close()
 }

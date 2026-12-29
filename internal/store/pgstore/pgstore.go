@@ -17,7 +17,9 @@ import (
 
 // Store is store.Store over a pgx pool.
 type Store struct {
-	pool *pgxpool.Pool
+	// listing is told of the sign-ins an ending ends.
+	listing store.SessionListing
+	pool    *pgxpool.Pool
 }
 
 var _ store.Store = (*Store)(nil)
@@ -31,6 +33,9 @@ func New(pool *pgxpool.Pool) *Store {
 func (s *Store) Pool() *pgxpool.Pool {
 	return s.pool
 }
+
+// SetSessionListing sets who is told of ended sign-ins.
+func (s *Store) SetSessionListing(listing store.SessionListing) { s.listing = listing }
 
 // Close closes the pool; borrowed connections are waited for.
 func (s *Store) Close() {
@@ -80,7 +85,15 @@ const insertUser = `INSERT INTO auth.users (email, password, full_name, role, en
 	AND NOT EXISTS (SELECT 1 FROM auth.users WHERE ` + sameAddress + `)
 	ON CONFLICT (email) DO NOTHING RETURNING id`
 
-func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, string, error) {
+func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, fullName string) (userID int64, name string, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		userID, name, err = s.replaceUnverified(ctx, email, passwordHash, fullName)
+		return err
+	})
+	return userID, name, err
+}
+
+func (s *Store) replaceUnverified(ctx context.Context, email, passwordHash, fullName string) (int64, string, error) {
 	var account store.Account
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -95,7 +108,7 @@ func (s *Store) ReplaceUnverified(ctx context.Context, email, passwordHash, full
 			return err
 		}
 		// With the password, so the old one's sessions never outlive it.
-		return endSessionsAndLinks(ctx, tx, account.ID)
+		return s.endSessionsAndLinks(ctx, tx, account.ID)
 	})
 	if err != nil {
 		return 0, "", err
@@ -155,16 +168,24 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64) error {
 	return err
 }
 
-func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
-	var address string
-	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+func (s *Store) MarkVerified(ctx context.Context, userID int64, keepPassword bool, replacement string) (address string, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		address, err = s.proveAddress(ctx, userID, keepPassword, replacement)
 		return err
 	})
 	return address, err
 }
 
-func markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword bool, replacement string) (string, error) {
+func (s *Store) proveAddress(ctx context.Context, userID int64, keepPassword bool, replacement string) (string, error) {
+	var address string
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		address, err = s.markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, err
+}
+
+func (s *Store) markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword bool, replacement string) (string, error) {
 	var address string
 	if err := tx.QueryRow(ctx,
 		`UPDATE auth.users SET email_verified = true, email_verified_at = NOW(), updated_at = NOW(),
@@ -181,25 +202,41 @@ func markVerified(ctx context.Context, tx pgx.Tx, userID int64, keepPassword boo
 	if _, err := tx.Exec(ctx, endChangesQuery, userID); err != nil {
 		return "", err
 	}
-	return address, nil
+	return address, s.listSessions(ctx, tx, userID, uuid.Nil)
 }
 
-func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
-	var address string
-	claimed, err := s.spendLink(ctx, store.EmailVerification, userID, rowID, func(tx pgx.Tx) (err error) {
-		address, err = markVerified(ctx, tx, userID, keepPassword, replacement)
+func (s *Store) VerifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (address string, claimed bool, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		address, claimed, err = s.verifyByLink(ctx, rowID, userID, keepPassword, replacement)
 		return err
 	})
 	return address, claimed, err
 }
 
-func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
+func (s *Store) verifyByLink(ctx context.Context, rowID, userID int64, keepPassword bool, replacement string) (string, bool, error) {
+	var address string
+	claimed, err := s.spendLink(ctx, store.EmailVerification, userID, rowID, func(tx pgx.Tx) (err error) {
+		address, err = s.markVerified(ctx, tx, userID, keepPassword, replacement)
+		return err
+	})
+	return address, claimed, err
+}
+
+func (s *Store) ResetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (claimed bool, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		claimed, err = s.resetPasswordByLink(ctx, rowID, userID, passwordHash)
+		return err
+	})
+	return claimed, err
+}
+
+func (s *Store) resetPasswordByLink(ctx context.Context, rowID, userID int64, passwordHash string) (bool, error) {
 	return s.spendLink(ctx, store.PasswordReset, userID, rowID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			"UPDATE auth.users SET password = $1, updated_at = NOW() WHERE id = $2", passwordHash, userID); err != nil {
 			return err
 		}
-		return endSessionsAndLinks(ctx, tx, userID)
+		return s.endSessionsAndLinks(ctx, tx, userID)
 	})
 }
 
@@ -265,7 +302,15 @@ func scanManagedUser(row pgx.Row) (domain.ManagedUser, error) {
 	return user, err
 }
 
-func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (domain.ManagedUser, error) {
+func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (user domain.ManagedUser, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		user, err = s.applyRoleChange(ctx, change)
+		return err
+	})
+	return user, err
+}
+
+func (s *Store) applyRoleChange(ctx context.Context, change store.RoleChange) (domain.ManagedUser, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return domain.ManagedUser{}, err
@@ -294,6 +339,9 @@ func (s *Store) ApplyRoleChange(ctx context.Context, change store.RoleChange) (d
 		if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
 			return domain.ManagedUser{}, err
 		}
+	}
+	if err := s.listSessions(ctx, tx, change.UserID, uuid.Nil); err != nil {
+		return domain.ManagedUser{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.ManagedUser{}, err
@@ -436,6 +484,14 @@ func (s *Store) RefreshTokenState(ctx context.Context, hash string) (store.Refre
 	return state, notFound(err)
 }
 
+func (s *Store) SessionLive(ctx context.Context, familyID uuid.UUID) (bool, error) {
+	var live bool
+	err := s.pool.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM auth.refresh_tokens WHERE family_id = $1 AND revoked = false)", familyID,
+	).Scan(&live)
+	return live, err
+}
+
 // Whatever ends a session holds its account's row first, as whatever saves one
 // does: a rotation under way finishes first and is ended with the rest.
 const (
@@ -456,25 +512,54 @@ func (s *Store) endHeld(ctx context.Context, hold string, key any, revoke string
 }
 
 func (s *Store) RevokeRefreshFamily(ctx context.Context, familyID uuid.UUID) error {
-	return s.endHeld(ctx, holdFamilyAccount, familyID,
+	ctx, done := store.Detached(ctx)
+	defer done()
+	err := s.endHeld(ctx, holdFamilyAccount, familyID,
 		"UPDATE auth.refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", familyID)
+	if err == nil {
+		s.listing.TellAfter(ctx, []uuid.UUID{familyID})
+	}
+	return err
 }
 
 // RevokeRefreshToken ends the token's session: its successors, if it was
 // rotated meanwhile, go with it.
 func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
-	return s.endHeld(ctx, holdTokenAccount, hash,
-		`UPDATE auth.refresh_tokens SET revoked = true
-		 WHERE family_id = (SELECT family_id FROM auth.refresh_tokens WHERE token_hash = $1) AND revoked = false`, hash)
+	ctx, done := store.Detached(ctx)
+	defer done()
+	var ended []uuid.UUID
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, holdTokenAccount, hash); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE auth.refresh_tokens SET revoked = true
+			 WHERE family_id = (SELECT family_id FROM auth.refresh_tokens WHERE token_hash = $1) AND revoked = false`,
+			hash); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, "SELECT family_id FROM auth.refresh_tokens WHERE token_hash = $1", hash)
+		if err != nil {
+			return err
+		}
+		ended, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return err
+	})
+	if err == nil {
+		s.listing.TellAfter(ctx, ended)
+	}
+	return err
 }
 
 // RevokeUserRefreshTokens also ends the links the account has in flight, which
 // a session it no longer holds may have started.
 func (s *Store) RevokeUserRefreshTokens(ctx context.Context, userID int64) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error { return endSessionsAndLinks(ctx, tx, userID) })
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx pgx.Tx) error { return s.endSessionsAndLinks(ctx, tx, userID) })
+	})
 }
 
-func endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
+func (s *Store) endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
 	for _, statement := range []string{
 		holdAccount,
 		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND revoked = false",
@@ -487,7 +572,7 @@ func endSessionsAndLinks(ctx context.Context, tx pgx.Tx, userID int64) error {
 			return err
 		}
 	}
-	return nil
+	return s.listSessions(ctx, tx, userID, uuid.Nil)
 }
 
 // tokenQueries are literals per table, so no identifier is ever interpolated.

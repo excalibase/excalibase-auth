@@ -374,20 +374,22 @@ func (s *Store) RedeemRecoveryCode(ctx context.Context, userID int64, familyID u
 }
 
 func (s *Store) ResetMFA(ctx context.Context, userID int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := lockAccount(ctx, tx, userID); err != nil {
-			return err
-		}
-		for _, statement := range []string{
-			"DELETE FROM mfa_factors WHERE user_id = ?",
-			"DELETE FROM mfa_recovery_codes WHERE user_id = ?",
-			"DELETE FROM mfa_failures WHERE user_id = ?",
-			"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE",
-		} {
-			if _, err := tx.ExecContext(ctx, statement, userID); err != nil {
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			if err := lockAccount(ctx, tx, userID); err != nil {
 				return err
 			}
-		}
-		return nil
+			for _, statement := range []string{
+				"DELETE FROM mfa_factors WHERE user_id = ?",
+				"DELETE FROM mfa_recovery_codes WHERE user_id = ?",
+				"DELETE FROM mfa_failures WHERE user_id = ?",
+				"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE",
+			} {
+				if _, err := tx.ExecContext(ctx, statement, userID); err != nil {
+					return err
+				}
+			}
+			return s.listSessions(ctx, tx, userID, uuid.Nil)
+		})
 	})
 }

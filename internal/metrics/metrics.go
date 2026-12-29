@@ -52,6 +52,13 @@ var (
 	}, []string{"route"})
 )
 
+// EndedSessionsUnsupported counts lists of ended sign-ins an older platform
+// had no route for.
+var EndedSessionsUnsupported = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "auth_ended_sessions_unsupported_total",
+	Help: "Ended sign-ins not listed because the platform has no route for them.",
+})
+
 // RateLimitStoreDown is 1 while the shared rate-limit store does not answer and
 // this replica counts the limits on its own (EXC-1195).
 var RateLimitStoreDown = promauto.NewGauge(prometheus.GaugeOpts{

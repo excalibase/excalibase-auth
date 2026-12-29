@@ -16,6 +16,7 @@ import (
 	"github.com/excalibase/auth/internal/config"
 	"github.com/excalibase/auth/internal/cors"
 	"github.com/excalibase/auth/internal/email"
+	"github.com/excalibase/auth/internal/endedsessions"
 	"github.com/excalibase/auth/internal/handler"
 	"github.com/excalibase/auth/internal/hooks"
 	"github.com/excalibase/auth/internal/metrics"
@@ -68,6 +69,7 @@ func main() {
 	poolMgr.SetSSLMode(cfg.TenantDBSSLMode)
 	poolMgr.SetMigrator(migrate.Run)
 	poolMgr.SetMySQLMigrator(migrate.RunMySQL)
+	listEndedSessions(poolMgr, cfg, tokens)
 
 	// A suspended project's cached info and pool are dropped when the control
 	// plane announces it, not when their TTL runs out (EXC-845).
@@ -191,6 +193,13 @@ func configureHashing(slots int, memoryMaxPath string, cpus int) (*auth.Hasher, 
 		debug.SetMemoryLimit(limit * 9 / 10)
 	}
 	return auth.NewHasher(slots, auth.DefaultHashWait), nil
+}
+
+// listEndedSessions has every project database tell the platform of the
+// sign-ins it ends, so their access tokens are refused there too.
+func listEndedSessions(mgr *pool.Manager, cfg config.Config, tokens token.Source) {
+	client := endedsessions.New(cfg.ProvisioningURL, tokens, time.Duration(cfg.AccessTTL)*time.Second)
+	mgr.SetSessionListing(client.Lifetime(), client.List)
 }
 
 // enableCanonicalDBIDs lets project routes take db- ids when the switch is on.

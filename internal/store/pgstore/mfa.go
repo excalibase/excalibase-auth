@@ -377,23 +377,28 @@ func (s *Store) RedeemRecoveryCode(ctx context.Context, userID int64, familyID u
 }
 
 func (s *Store) ResetMFA(ctx context.Context, userID int64) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockAccount(ctx, tx, userID); err != nil {
-		return err
-	}
-	for _, statement := range []string{
-		"DELETE FROM auth.mfa_factors WHERE user_id = $1",
-		"DELETE FROM auth.mfa_recovery_codes WHERE user_id = $1",
-		"DELETE FROM auth.mfa_failures WHERE user_id = $1",
-		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND revoked = false",
-	} {
-		if _, err := tx.Exec(ctx, statement, userID); err != nil {
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+		}
+		defer tx.Rollback(ctx)
+		if err := lockAccount(ctx, tx, userID); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		for _, statement := range []string{
+			"DELETE FROM auth.mfa_factors WHERE user_id = $1",
+			"DELETE FROM auth.mfa_recovery_codes WHERE user_id = $1",
+			"DELETE FROM auth.mfa_failures WHERE user_id = $1",
+			"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND revoked = false",
+		} {
+			if _, err := tx.Exec(ctx, statement, userID); err != nil {
+				return err
+			}
+		}
+		if err := s.listSessions(ctx, tx, userID, uuid.Nil); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }

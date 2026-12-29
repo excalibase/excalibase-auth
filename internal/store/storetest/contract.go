@@ -91,6 +91,7 @@ func Run(t *testing.T, fx Fixture) {
 	t.Run("account self-service", func(t *testing.T) { runAccount(t, fx) })
 	t.Run("guest accounts", func(t *testing.T) { runGuests(t, fx) })
 	t.Run("multi-factor", func(t *testing.T) { runMFA(t, fx) })
+	t.Run("ended sign-ins are listed", func(t *testing.T) { runListing(t, fx) })
 }
 
 func runUsers(t *testing.T, fx Fixture) {

@@ -207,6 +207,11 @@ func mfaStepUp(t *testing.T, fx *otpFixture) {
 	}
 	refreshed := tokenResponse(t, postJSON(fx.srv, oauthProject+"/refresh", map[string]string{"refreshToken": refreshTokenOf(elevated)}), "refresh")
 	assertLevel(t, refreshed, "aal2", "password", "totp")
+	for _, later := range []map[string]any{elevated, refreshed} {
+		if id := sessionIDOf(t, accessTokenOf(later)); id != sessionIDOf(t, accessTokenOf(session)) {
+			t.Errorf("the step-up changed the session id to %s", id)
+		}
+	}
 	if claims := jwtPayload(t, accessTokenOf(refreshed)); claims["auth_time"] == nil {
 		t.Fatalf("refresh lost auth_time: %v", claims)
 	}

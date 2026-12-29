@@ -72,7 +72,15 @@ func changeMail(ctx context.Context, tx *sql.Tx, change store.EmailChange, perPr
 	return store.EmailChangeMail{Notice: notice, Link: notice && !held}, nil
 }
 
-func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
+func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash string) (changed store.ChangedEmail, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		changed, err = s.confirmEmailChange(ctx, userID, tokenHash)
+		return err
+	})
+	return changed, err
+}
+
+func (s *Store) confirmEmailChange(ctx context.Context, userID int64, tokenHash string) (store.ChangedEmail, error) {
 	var changed store.ChangedEmail
 	// The request's address never changes, so it may be read before anything is held.
 	var asked string
@@ -103,7 +111,7 @@ func (s *Store) ConfirmEmailChange(ctx context.Context, userID int64, tokenHash 
 			return err
 		}
 		var err error
-		if changed.Replaced, err = claimAddress(ctx, tx, changed.UserID, changed.NewEmail); err != nil {
+		if changed.Replaced, err = s.claimAddress(ctx, tx, changed.UserID, changed.NewEmail); err != nil {
 			return referenced(err)
 		}
 		if _, err := tx.ExecContext(ctx,

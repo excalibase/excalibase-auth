@@ -1,6 +1,7 @@
 package mysqlstore
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -85,30 +86,42 @@ func jsonText(document []byte) any {
 }
 
 func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var current string
-		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(password, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&current); err != nil {
-			return notFound(err)
-		}
-		if current != checkedHash {
-			return store.ErrPasswordChanged
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?",
-			passwordHash, userID); err != nil {
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			var current string
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(password, '') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&current); err != nil {
+				return notFound(err)
+			}
+			if current != checkedHash {
+				return store.ErrPasswordChanged
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE users SET password = ?, updated_at = NOW(6) WHERE id = ?",
+				passwordHash, userID); err != nil {
+				return err
+			}
+			if err := s.endSessionsAndLinks(ctx, tx, userID); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, tokenTables[store.PasswordReset].invalidate, userID)
 			return err
-		}
-		if err := endSessionsAndLinks(ctx, tx, userID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, tokenTables[store.PasswordReset].invalidate, userID)
-		return err
+		})
 	})
 }
 
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keep uuid.UUID) error {
-	return s.endHeld(ctx, userID,
-		"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND family_id <> ? AND revoked = FALSE",
-		userID, keep.String())
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, holdAccount, userID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = ? AND family_id <> ? AND revoked = FALSE",
+				userID, keep.String()); err != nil {
+				return err
+			}
+			return s.listSessions(ctx, tx, userID, keep)
+		})
+	})
 }
 
 // referenced reads an app table's reference to a deleted account as ErrUserReferenced.
@@ -121,13 +134,24 @@ func referenced(err error) error {
 }
 
 func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userID)
-	if err != nil {
-		return referenced(err)
-	}
-	deleted, err := result.RowsAffected()
-	if err == nil && deleted == 0 {
-		return store.ErrNotFound
-	}
-	return err
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		// Listed once the delete has gone through, so a refused one lists nothing.
+		return referenced(s.inTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, holdAccount, userID); err != nil {
+				return err
+			}
+			ids, err := s.recentSessions(ctx, tx, userID, uuid.Nil)
+			if err != nil {
+				return err
+			}
+			result, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userID)
+			if err != nil {
+				return err
+			}
+			if deleted, err := result.RowsAffected(); err != nil || deleted == 0 {
+				return cmp.Or(err, store.ErrNotFound)
+			}
+			return s.listing.Tell(ctx, ids)
+		}))
+	})
 }

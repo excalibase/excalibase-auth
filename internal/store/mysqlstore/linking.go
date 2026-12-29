@@ -8,6 +8,7 @@ import (
 
 	"github.com/excalibase/auth/internal/store"
 	"github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 )
 
 type querier interface {
@@ -18,7 +19,15 @@ func (s *Store) LinkableAccount(ctx context.Context, userID int64) error {
 	return linkTarget(s.db.QueryRowContext(ctx, linkTargetQuery, userID))
 }
 
-func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (store.LinkResult, error) {
+func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (result store.LinkResult, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		result, err = s.linkIdentity(ctx, userID, claim)
+		return err
+	})
+	return result, err
+}
+
+func (s *Store) linkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (store.LinkResult, error) {
 	var result store.LinkResult
 	err := s.inAddressTx(ctx, claim.Email, func(tx *sql.Tx) error {
 		guest, err := linkTargetGuest(tx.QueryRowContext(ctx, linkTargetLockedQuery, userID))
@@ -42,7 +51,7 @@ func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.Iden
 			}
 		}
 		if claim.Provider == store.EmailProvider || guest {
-			if result.Deleted, err = claimAddress(ctx, tx, userID, claim.Email); err != nil {
+			if result.Deleted, err = s.claimAddress(ctx, tx, userID, claim.Email); err != nil {
 				return err
 			}
 		}
@@ -108,17 +117,23 @@ func linkTargetGuest(row *sql.Row) (bool, error) {
 
 // claimAddress refuses an address held by the account, a proven or a
 // disabled account, and deletes the unproven ones; see pgstore.
-func claimAddress(ctx context.Context, tx *sql.Tx, userID int64, email string) ([]int64, error) {
+func (s *Store) claimAddress(ctx context.Context, tx *sql.Tx, userID int64, email string) ([]int64, error) {
 	squatters, err := addressHolders(ctx, tx, userID, email)
 	if err != nil {
 		return nil, err
 	}
+	var ids []uuid.UUID
 	for _, id := range squatters {
+		theirs, err := s.recentSessions(ctx, tx, id, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, theirs...)
 		if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", id); err != nil {
 			return nil, err
 		}
 	}
-	return squatters, nil
+	return squatters, s.listing.Tell(ctx, ids)
 }
 
 // addressHolders are the unproven accounts answering to the address; any

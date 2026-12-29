@@ -41,6 +41,7 @@ func runEndingSessions(t *testing.T, fx Fixture) {
 		})
 	}
 	t.Run("ending what is not there is no error", func(t *testing.T) { endingNothing(t, db) })
+	t.Run("a session is live until it is ended", func(t *testing.T) { sessionLiveness(t, db) })
 }
 
 // waitsForAccount shows that act takes the account's row before it writes.
@@ -73,4 +74,33 @@ func endingNothing(t *testing.T, db store.Store) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+func sessionLiveness(t *testing.T, db store.Store) {
+	ctx := context.Background()
+	id, _ := newUser(t, db, "live-session")
+	presented, current := liveSession(t, db, id)
+	_, other := liveSession(t, db, id)
+	live := func(family uuid.UUID, want bool) {
+		t.Helper()
+		got, err := db.SessionLive(ctx, family)
+		if err != nil || got != want {
+			t.Fatalf("session live: %v %v, want %v", got, err, want)
+		}
+	}
+	live(current.FamilyID, true)
+	live(uuid.New(), false)
+	if _, _, err := db.RotateRefreshToken(ctx, presented, hash(t), acceptAll); err != nil {
+		t.Fatal(err)
+	}
+	live(current.FamilyID, true)
+	if err := db.RevokeRefreshFamily(ctx, current.FamilyID); err != nil {
+		t.Fatal(err)
+	}
+	live(current.FamilyID, false)
+	live(other.FamilyID, true)
+	if err := db.DeleteUser(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	live(other.FamilyID, false)
 }

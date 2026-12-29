@@ -370,7 +370,7 @@ func guestSweeper(t *testing.T, fx *otpFixture) {
 	on := true
 	fx.settings.set(func(s *signInSettings) { s.guests = &on })
 	fx.handler.SweepGuests(context.Background())
-	if resp, _ := fx.call(http.MethodGet, userPath, accessTokenOf(idle), nil); resp.StatusCode != http.StatusNotFound {
+	if resp, _ := fx.call(http.MethodGet, userPath, accessTokenOf(idle), nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("the idle guest survived: %d", resp.StatusCode)
 	}
 	if resp, _ := fx.call(http.MethodGet, userPath, accessTokenOf(active), nil); resp.StatusCode != http.StatusOK {

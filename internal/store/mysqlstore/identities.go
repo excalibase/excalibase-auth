@@ -6,15 +6,24 @@ import (
 	"errors"
 
 	"github.com/excalibase/auth/internal/store"
+	"github.com/google/uuid"
 )
 
-func (s *Store) SignInWithIdentity(ctx context.Context, claim store.IdentityClaim, allowCreate bool) (store.Account, store.IdentityOutcome, error) {
+func (s *Store) SignInWithIdentity(ctx context.Context, claim store.IdentityClaim, allowCreate bool) (account store.Account, outcome store.IdentityOutcome, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		account, outcome, err = s.signInWithIdentity(ctx, claim, allowCreate)
+		return err
+	})
+	return account, outcome, err
+}
+
+func (s *Store) signInWithIdentity(ctx context.Context, claim store.IdentityClaim, allowCreate bool) (store.Account, store.IdentityOutcome, error) {
 	var (
 		account store.Account
 		outcome store.IdentityOutcome
 	)
 	err := s.inAddressTx(ctx, claim.Email, func(tx *sql.Tx) error {
-		userID, resolved, err := resolveIdentity(ctx, tx, claim, allowCreate)
+		userID, resolved, err := s.resolveIdentity(ctx, tx, claim, allowCreate)
 		if err != nil {
 			return err
 		}
@@ -30,7 +39,7 @@ func (s *Store) SignInWithIdentity(ctx context.Context, claim store.IdentityClai
 
 // resolveIdentity applies the linking rule: a known identity wins; otherwise
 // an account with the address is linked when verified and taken over when not.
-func resolveIdentity(ctx context.Context, tx *sql.Tx, claim store.IdentityClaim, allowCreate bool) (int64, store.IdentityOutcome, error) {
+func (s *Store) resolveIdentity(ctx context.Context, tx *sql.Tx, claim store.IdentityClaim, allowCreate bool) (int64, store.IdentityOutcome, error) {
 	var userID int64
 	err := tx.QueryRowContext(ctx,
 		"SELECT user_id FROM identities WHERE provider = ? AND subject = ? FOR UPDATE",
@@ -59,7 +68,7 @@ func resolveIdentity(ctx context.Context, tx *sql.Tx, claim store.IdentityClaim,
 	case err != nil:
 		return 0, 0, err
 	case !verified:
-		if userID, err = takeOver(ctx, tx, userID, claim); err != nil {
+		if userID, err = s.takeOver(ctx, tx, userID, claim); err != nil {
 			return 0, 0, err
 		}
 		outcome = store.IdentityTookOver
@@ -163,11 +172,19 @@ func createProviderUser(ctx context.Context, tx *sql.Tx, claim store.IdentityCla
 
 // takeOver replaces an account whose address nobody proved with a new one for
 // the provider-verified owner; see pgstore.
-func takeOver(ctx context.Context, tx *sql.Tx, userID int64, claim store.IdentityClaim) (int64, error) {
+func (s *Store) takeOver(ctx context.Context, tx *sql.Tx, userID int64, claim store.IdentityClaim) (int64, error) {
+	ids, err := s.recentSessions(ctx, tx, userID, uuid.Nil)
+	if err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userID); err != nil {
 		return 0, err
 	}
-	return createProviderUser(ctx, tx, claim)
+	owner, err := createProviderUser(ctx, tx, claim)
+	if err != nil {
+		return 0, err
+	}
+	return owner, s.listing.Tell(ctx, ids)
 }
 
 func (s *Store) SaveFlowState(ctx context.Context, state store.FlowState) error {

@@ -83,34 +83,46 @@ func jsonText(document []byte) *string {
 }
 
 func (s *Store) ChangePassword(ctx context.Context, userID int64, passwordHash, checkedHash string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
-	}
-	defer tx.Rollback(ctx)
-	var current string
-	if err := tx.QueryRow(ctx, "SELECT COALESCE(password, '') FROM auth.users WHERE id = $1 FOR UPDATE", userID).Scan(&current); err != nil {
-		return notFound(err)
-	}
-	if current != checkedHash {
-		return store.ErrPasswordChanged
-	}
-	if _, err := tx.Exec(ctx, "UPDATE auth.users SET password = $2, updated_at = NOW() WHERE id = $1", userID, passwordHash); err != nil {
-		return err
-	}
-	if err := endSessionsAndLinks(ctx, tx, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, tokenTables[store.PasswordReset].invalidate, userID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+		}
+		defer tx.Rollback(ctx)
+		var current string
+		if err := tx.QueryRow(ctx, "SELECT COALESCE(password, '') FROM auth.users WHERE id = $1 FOR UPDATE", userID).Scan(&current); err != nil {
+			return notFound(err)
+		}
+		if current != checkedHash {
+			return store.ErrPasswordChanged
+		}
+		if _, err := tx.Exec(ctx, "UPDATE auth.users SET password = $2, updated_at = NOW() WHERE id = $1", userID, passwordHash); err != nil {
+			return err
+		}
+		if err := s.endSessionsAndLinks(ctx, tx, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, tokenTables[store.PasswordReset].invalidate, userID); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keep uuid.UUID) error {
-	return s.endHeld(ctx, holdAccount, userID,
-		"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND family_id <> $2 AND revoked = false",
-		userID, keep)
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, holdAccount, userID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				"UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1 AND family_id <> $2 AND revoked = false",
+				userID, keep); err != nil {
+				return err
+			}
+			return s.listSessions(ctx, tx, userID, keep)
+		})
+	})
 }
 
 // referenced reads an app table's reference to a deleted account as ErrUserReferenced.
@@ -123,12 +135,27 @@ func referenced(err error) error {
 }
 
 func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM auth.users WHERE id = $1", userID)
-	switch {
-	case err != nil:
-		return referenced(err)
-	case tag.RowsAffected() == 0:
-		return store.ErrNotFound
-	}
-	return nil
+	return s.listing.Ending(ctx, func(ctx context.Context) error {
+		// Listed once the delete has gone through, so a refused one lists nothing.
+		return referenced(s.inTx(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, holdDeleted, userID); err != nil {
+				return err
+			}
+			ids, err := s.recentSessions(ctx, tx, userID, uuid.Nil)
+			if err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, "DELETE FROM auth.users WHERE id = $1", userID)
+			switch {
+			case err != nil:
+				return err
+			case tag.RowsAffected() == 0:
+				return store.ErrNotFound
+			}
+			return s.listing.Tell(ctx, ids)
+		}))
+	})
 }
+
+// holdDeleted makes a sign-in wait for the account to be gone.
+const holdDeleted = `SELECT 1 FROM auth.users WHERE id = $1 FOR UPDATE`

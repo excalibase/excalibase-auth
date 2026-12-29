@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/excalibase/auth/internal/store"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -18,7 +19,15 @@ func (s *Store) LinkableAccount(ctx context.Context, userID int64) error {
 	return linkTarget(ctx, s.pool.QueryRow(ctx, linkTargetQuery, userID))
 }
 
-func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (store.LinkResult, error) {
+func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (result store.LinkResult, err error) {
+	err = s.listing.Ending(ctx, func(ctx context.Context) error {
+		result, err = s.linkIdentity(ctx, userID, claim)
+		return err
+	})
+	return result, err
+}
+
+func (s *Store) linkIdentity(ctx context.Context, userID int64, claim store.IdentityClaim) (store.LinkResult, error) {
 	var result store.LinkResult
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -50,7 +59,7 @@ func (s *Store) LinkIdentity(ctx context.Context, userID int64, claim store.Iden
 		}
 	}
 	if claim.Provider == store.EmailProvider || guest {
-		if result.Deleted, err = claimAddress(ctx, tx, userID, claim.Email); err != nil {
+		if result.Deleted, err = s.claimAddress(ctx, tx, userID, claim.Email); err != nil {
 			return result, err
 		}
 	}
@@ -130,7 +139,7 @@ func linkTargetGuest(row pgx.Row) (bool, error) {
 
 // claimAddress refuses an address the account itself, a proven account or a
 // disabled one answers to, and deletes the unproven accounts answering to it.
-func claimAddress(ctx context.Context, tx pgx.Tx, userID int64, email string) ([]int64, error) {
+func (s *Store) claimAddress(ctx context.Context, tx pgx.Tx, userID int64, email string) ([]int64, error) {
 	rows, err := tx.Query(ctx,
 		"SELECT id, (email_verified AND email_verified_at IS NOT NULL) OR NOT enabled FROM auth.users WHERE "+
 			sameAddress+" FOR UPDATE", email)
@@ -157,8 +166,18 @@ func claimAddress(ctx context.Context, tx pgx.Tx, userID int64, email string) ([
 	if err := rows.Err(); err != nil || len(squatters) == 0 {
 		return nil, err
 	}
-	_, err = tx.Exec(ctx, "DELETE FROM auth.users WHERE id = ANY($1)", squatters)
-	return squatters, err
+	var ids []uuid.UUID
+	for _, squatter := range squatters {
+		theirs, err := s.recentSessions(ctx, tx, squatter, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, theirs...)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM auth.users WHERE id = ANY($1)", squatters); err != nil {
+		return nil, err
+	}
+	return squatters, s.listing.Tell(ctx, ids)
 }
 
 func (s *Store) ListIdentities(ctx context.Context, userID int64) ([]store.Identity, error) {
