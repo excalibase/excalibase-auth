@@ -160,6 +160,7 @@ func TestRateLimits_ScopesFollowTheServiceDotNameConvention(t *testing.T) {
 		"auth.register_ip":       {cfg.RegisterPerIP, cfg.Window},
 		"auth.wrong_password_ip": {cfg.LoginPerIP, wrongPasswordWindow},
 		"auth.token_ip":          {cfg.TokenPerIP, cfg.Window},
+		"auth.right_sign_in":     {rightSignInsPerAccount, rightSignInWindow},
 		"auth.register_project":  {cfg.RegisterPerProject, cfg.Window},
 		"auth.login_failures":    {cfg.LoginFailures, cfg.FailureWindow},
 		"auth.otp_ip":            {cfg.OTPPerIP, cfg.Window},

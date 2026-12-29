@@ -99,6 +99,7 @@ type RateLimits struct {
 	registerProject ratelimit.Budget
 	loginFailures   ratelimit.Budget
 	otpIP           ratelimit.Budget
+	rightSignIns    ratelimit.Budget
 	// Refunds of a load refusal are themselves capped per client and window:
 	// the attempt still cost a pool and account lookup, so a busy gate must
 	// not switch the per-IP limit off for the database.
@@ -128,6 +129,7 @@ func NewRateLimitsFrom(cfg RateLimitConfig, budget ratelimit.Factory) *RateLimit
 		registerProject: budget(scopeRegisterProject, cfg.RegisterPerProject, cfg.Window),
 		loginFailures:   budget(scopeLoginFailures, cfg.LoginFailures, cfg.FailureWindow),
 		otpIP:           budget(scopeOTPIP, cfg.OTPPerIP, cfg.Window),
+		rightSignIns:    budget(scopeRightSignIn, rightSignInsPerAccount, rightSignInWindow),
 		registerRefunds: budget(scopeRegisterRefund, refundAllowance(cfg.RegisterPerIP), cfg.Window),
 		tokenRefunds:    budget(scopeTokenRefund, refundAllowance(cfg.TokenPerIP), cfg.Window),
 		trusted:         cfg.TrustedProxyCIDRs,

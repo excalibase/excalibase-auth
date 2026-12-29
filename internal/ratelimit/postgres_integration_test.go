@@ -347,3 +347,22 @@ func hitsOf(t *testing.T, scope, key string) int {
 	}
 	return hits
 }
+
+// An address is free again when its window ends, not only when the sweep has
+// deleted the row (EXC-1419).
+func TestExhaustedAllowsAgainWhenTheWindowHasEnded(t *testing.T) {
+	setup(t)
+	const window = 500 * time.Millisecond
+	budget := replicaStore(t).Budget(loginScope, 1, window)
+	ctx := context.Background()
+	if decision, err := budget.Allow(ctx, clientIP); err != nil || !decision.Allowed {
+		t.Fatalf("first: %+v %v", decision, err)
+	}
+	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || decision.Allowed {
+		t.Fatalf("inside the window: %+v %v", decision, err)
+	}
+	time.Sleep(window + 100*time.Millisecond)
+	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || !decision.Allowed {
+		t.Fatalf("after the window: %+v %v", decision, err)
+	}
+}

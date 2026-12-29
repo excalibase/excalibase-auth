@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -215,7 +216,10 @@ func (h *AuthHandler) Routes(r chi.Router) {
 	// The token-signing public keys, under the prefix the edge routes, so a
 	// customer backend verifies end-user tokens offline (EXC-600).
 	r.Get("/.well-known/jwks.json", h.JWKS)
+	// Bodies are bounded in time and number before one is read, on every project route.
+	held := middleware.LimitBodiesInProgress(signInsInProgressPerAddress, h.addressKey)
 	r.Route("/{orgSlug}/{projectId}", func(r chi.Router) {
+		r.Use(middleware.BodyDeadline(signInBodyTime))
 		r.Use(chimw.RequestSize(middleware.MaxCredentialBody))
 		if h.projectIDs != nil {
 			r.Use(middleware.ResolveProject(h.projectIDs, h.admitLookup))
@@ -226,6 +230,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		r.Use(middleware.ProjectCORS(h.corsPlatform, h.corsOrigins))
 		r.Use(middleware.TenantContext)
 		r.Use(h.fromAddress)
+		r.Use(held)
 		r.Get("/.well-known/jwks.json", h.JWKS)
 		r.Post("/validate", h.Validate)
 		r.Group(func(r chi.Router) {
@@ -323,10 +328,21 @@ func (h *AuthHandler) limited(route rateLimitRoute) func(http.Handler) http.Hand
 // fromAddress tells the password line which network the request came from.
 func (h *AuthHandler) fromAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		address := ratelimit.ClientKey(h.clientIP(r))
-		next.ServeHTTP(w, r.WithContext(auth.WithAddress(r.Context(), address)))
+		next.ServeHTTP(w, r.WithContext(auth.WithAddress(r.Context(), h.addressKey(r))))
 	})
 }
+
+// addressKey is the network a request is counted against.
+func (h *AuthHandler) addressKey(r *http.Request) string {
+	return ratelimit.ClientKey(h.clientIP(r))
+}
+
+// What one address may have open: as many as its places in the password line,
+// each with this long to send its body (EXC-1419).
+const (
+	signInsInProgressPerAddress = 200
+	signInBodyTime              = 10 * time.Second
+)
 
 // WithTrustedProxies sets the proxies whose X-Forwarded-For header the handler's
 // own per-IP throttles believe.
@@ -541,6 +557,10 @@ func (h *AuthHandler) exchangePassword(r *http.Request, projectID, email, passwo
 		return nil, 403, err
 	}
 
+	if status, err := h.countRightSignIn(r.Context(), projectID, user.ID); err != nil {
+		return nil, status, err
+	}
+
 	_ = db.TouchLastLogin(r.Context(), user.ID)
 
 	session := h.newRefreshSession(methodPassword)
@@ -551,6 +571,29 @@ func (h *AuthHandler) exchangePassword(r *http.Request, projectID, email, passwo
 		return nil, status, failure
 	}
 	return resp, 200, nil
+}
+
+var errSignInUncounted = errors.New("sign-in is unavailable; try again shortly")
+
+// tooManySignIns is the refusal of an account that signed in too often.
+type tooManySignIns struct{ wait time.Duration }
+
+func (tooManySignIns) Error() string { return "too many sign-ins; try again shortly" }
+
+// countRightSignIn holds one account to its sign-ins a minute. Only who sent the
+// right password is ever told, and without the limit they would be signed in.
+func (h *AuthHandler) countRightSignIn(ctx context.Context, projectID string, userID int64) (int, error) {
+	if h.limits == nil {
+		return 0, nil
+	}
+	wait, err := h.limits.RightSignIn(ctx, projectID, userID)
+	if err != nil {
+		return http.StatusServiceUnavailable, errSignInUncounted
+	}
+	if wait > 0 {
+		return http.StatusTooManyRequests, tooManySignIns{wait}
+	}
+	return 0, nil
 }
 
 // accountLookup is the one store call authenticate needs.
@@ -1113,6 +1156,13 @@ func writeError(w http.ResponseWriter, r *http.Request, err error, code int) {
 	if errors.Is(err, errHashingBusy) {
 		w.Header().Set("Retry-After", "1")
 		middleware.MarkBusy(r.Context())
+	}
+	var often tooManySignIns
+	if errors.As(err, &often) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(often.wait.Seconds()))))
+	}
+	if errors.Is(err, errSignInUncounted) {
+		w.Header().Set("Retry-After", "5")
 	}
 	httpError(w, err.Error(), code)
 }

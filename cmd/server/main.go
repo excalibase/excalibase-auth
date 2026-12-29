@@ -148,8 +148,7 @@ func main() {
 	log.Printf("excalibase-auth starting on %s", addr)
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
-	server := &http.Server{Addr: addr, Handler: r}
-	stopWaitingOnShutdown(server, lineDrain, hasher.StopWaiting)
+	server := newServer(addr, r, hasher)
 	if err := serve(stop, server, authHandler.DrainMail, log.Printf); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}

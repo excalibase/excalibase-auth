@@ -11,8 +11,10 @@ import (
 	"github.com/excalibase/auth/internal/domain"
 )
 
-// MaxCredentialBody bounds a sign-in body, which carries a few short fields.
-const MaxCredentialBody = 1 << 20
+// MaxCredentialBody bounds a body on a project route. Sign-ins carry a few short
+// fields; the largest is an administrator's change to a user, 80 KiB. One address
+// may have many in progress, so the ceiling is what they can make a pod hold.
+const MaxCredentialBody = 128 << 10
 
 // The fields of a refusal body.
 const (
