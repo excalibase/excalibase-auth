@@ -313,7 +313,7 @@ All configuration is via environment variables:
 | `RATE_LIMIT_ENABLED` | `true` | Throttle the credential endpoints (see below) |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Window for the per-IP and per-project budgets |
 | `RATE_LIMIT_REGISTER_PER_IP` | `5` | `/register` requests per client IP per window |
-| `RATE_LIMIT_LOGIN_PER_IP` | `10` | `/login` requests per client IP per window |
+| `RATE_LIMIT_LOGIN_PER_IP` | `100` | Wrong passwords one client IP may send in 10 minutes, over `/login` and the `/token` password grant; right ones are never counted |
 | `RATE_LIMIT_TOKEN_PER_IP` | `30` | `/token` (and legacy `/refresh`) requests per client IP per window |
 | `RATE_LIMIT_REGISTER_PER_PROJECT` | `60` | `/register` requests per project per window, across all IPs |
 | `RATE_LIMIT_LOGIN_FAILURES` | `5` | Failed logins per project and email before that sign-in is locked |
@@ -334,6 +334,8 @@ All configuration is via environment variables:
 | `AUTH_HOOKS_CA_FILE` | — | PEM bundle of extra roots hook servers may be verified against |
 | `GUEST_INACTIVE_DAYS` | `30` | Days a guest account may go without signing in or refreshing before the daily sweep deletes it (1 to 3650) |
 | `TENANT_DB_SSLMODE` | `verify-full` | `disable` (docker AIO only: password login, no TLS) or a TLS mode. `require`, `verify-ca` and `verify-full` all mean verify-full with the client certificate from the vault record (`sslcert`/`sslkey`/`sslrootcert`); a record without them is refused. `prefer`/`allow` and anything else fail startup |
+
+Password hashing runs `PASSWORD_HASH_CONCURRENCY` at a time. Further sign-ins wait in line, at most 10 seconds, addresses taking turns; a full line answers `503` with `Retry-After` at once. The line holds what the container's CPU limit can serve in 10 seconds (100 at 0.2 CPU).
 
 ### CORS
 

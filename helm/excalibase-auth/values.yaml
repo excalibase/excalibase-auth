@@ -82,7 +82,7 @@ rateLimit:
   windowSeconds: 60
   # Requests per client IP per window
   registerPerIP: 5
-  loginPerIP: 10
+  loginPerIP: 100
   tokenPerIP: 30
   # Registrations per project per window, across all IPs
   registerPerProject: 60

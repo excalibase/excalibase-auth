@@ -64,7 +64,7 @@ The Makefile defaults to `go` from PATH. Override with `make GO=/path/to/go buil
 | `REFRESH_EXPIRATION` | `604800` (seconds) | No |
 | `RATE_LIMIT_ENABLED` | `true` | No |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | No |
-| `RATE_LIMIT_REGISTER_PER_IP` / `_LOGIN_PER_IP` / `_TOKEN_PER_IP` | `5` / `10` / `30` | No |
+| `RATE_LIMIT_REGISTER_PER_IP` / `_LOGIN_PER_IP` / `_TOKEN_PER_IP` | `5` / `100` / `30` | No |
 | `RATE_LIMIT_REGISTER_PER_PROJECT` | `60` | No |
 | `RATE_LIMIT_LOGIN_FAILURES` / `_LOGIN_FAILURE_WINDOW_SECONDS` | `5` / `900` | No |
 | `RATE_LIMIT_OTP_PER_IP` | `5` (per `RATE_LIMIT_WINDOW_SECONDS`; the per-address and per-project budgets live in the tenant DB) | No |

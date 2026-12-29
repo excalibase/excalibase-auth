@@ -66,7 +66,9 @@ func TestEveryLimitedRouteGivesTheStoreOneAllowance(t *testing.T) {
 
 // One subscriber usually holds a whole IPv6 /64.
 func TestIPv6AddressesOfOneNetworkShareABudget(t *testing.T) {
-	r := newTestRouter(testConfig(), &fakeClock{now: time.Unix(1_700_000_000, 0)}, http.StatusOK)
+	cfg := testConfig()
+	cfg.LoginFailures = 100
+	r := newTestRouter(cfg, &fakeClock{now: time.Unix(1_700_000_000, 0)}, http.StatusUnauthorized)
 	send := func(ip string) int { return post(r, testLoginPath, "["+ip+"]", loginBody).Code }
 	for i, ip := range []string{"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:ffff::3"} {
 		if got := send(ip); got == http.StatusTooManyRequests {

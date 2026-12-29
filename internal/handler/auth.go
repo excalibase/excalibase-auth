@@ -22,6 +22,7 @@ import (
 	"github.com/excalibase/auth/internal/oauth"
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/projectstate"
+	"github.com/excalibase/auth/internal/ratelimit"
 	"github.com/excalibase/auth/internal/requestmetrics"
 	"github.com/excalibase/auth/internal/service"
 	"github.com/excalibase/auth/internal/store"
@@ -224,6 +225,7 @@ func (h *AuthHandler) Routes(r chi.Router) {
 		}
 		r.Use(middleware.ProjectCORS(h.corsPlatform, h.corsOrigins))
 		r.Use(middleware.TenantContext)
+		r.Use(h.fromAddress)
 		r.Get("/.well-known/jwks.json", h.JWKS)
 		r.Post("/validate", h.Validate)
 		r.Group(func(r chi.Router) {
@@ -316,6 +318,14 @@ func (h *AuthHandler) limited(route rateLimitRoute) func(http.Handler) http.Hand
 	return func(next http.Handler) http.Handler {
 		return limit(gate(next))
 	}
+}
+
+// fromAddress tells the password line which network the request came from.
+func (h *AuthHandler) fromAddress(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		address := ratelimit.ClientKey(h.clientIP(r))
+		next.ServeHTTP(w, r.WithContext(auth.WithAddress(r.Context(), address)))
+	})
 }
 
 // WithTrustedProxies sets the proxies whose X-Forwarded-For header the handler's

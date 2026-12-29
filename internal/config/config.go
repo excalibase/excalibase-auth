@@ -204,7 +204,7 @@ func loadRateLimit() RateLimit {
 		Enabled:                   envBool("RATE_LIMIT_ENABLED", true),
 		WindowSeconds:             envInt("RATE_LIMIT_WINDOW_SECONDS", 60),
 		RegisterPerIP:             envInt("RATE_LIMIT_REGISTER_PER_IP", 5),
-		LoginPerIP:                envInt("RATE_LIMIT_LOGIN_PER_IP", 10),
+		LoginPerIP:                envInt("RATE_LIMIT_LOGIN_PER_IP", 100),
 		TokenPerIP:                envInt("RATE_LIMIT_TOKEN_PER_IP", 30),
 		RegisterPerProject:        envInt("RATE_LIMIT_REGISTER_PER_PROJECT", 60),
 		LoginFailures:             envInt("RATE_LIMIT_LOGIN_FAILURES", 5),

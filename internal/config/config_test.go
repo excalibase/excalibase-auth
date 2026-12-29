@@ -110,7 +110,7 @@ func TestRateLimitDefaults(t *testing.T) {
 	if !rl.Enabled {
 		t.Error("rate limiting must be enabled by default")
 	}
-	if rl.WindowSeconds != 60 || rl.RegisterPerIP != 5 || rl.LoginPerIP != 10 || rl.TokenPerIP != 30 {
+	if rl.WindowSeconds != 60 || rl.RegisterPerIP != 5 || rl.LoginPerIP != 100 || rl.TokenPerIP != 30 {
 		t.Errorf("per-ip defaults: got %+v", rl)
 	}
 	if rl.RegisterPerProject != 60 {

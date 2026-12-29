@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,7 +27,8 @@ const (
 	// DefaultHashSlots fits the smallest shipped memory limit (128Mi); the
 	// charts set PASSWORD_HASH_CONCURRENCY to match their own limit.
 	DefaultHashSlots = 2
-	DefaultHashWait  = 500 * time.Millisecond
+	// DefaultHashWait is the longest a sign-in waits for its turn.
+	DefaultHashWait = lineWait
 
 	// Shares of the container hashing may occupy at once.
 	hashMemoryPercent = 25
@@ -46,29 +46,37 @@ const (
 	maxAcceptedThreads = argon2Threads
 )
 
-// ErrHashBusy means every hashing slot stayed taken for the whole wait.
-var ErrHashBusy = errors.New("password hashing is at capacity")
+// ErrHashBusy means the waiting line was full or no turn came in time.
+var ErrHashBusy = ErrNoTurn
 
 type deriveFunc func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte
 
-// Hasher runs argon2id with at most `slots` hashes in flight. A caller that
-// cannot get a slot within `wait` gets ErrHashBusy instead of queueing
-// without bound.
+// Hasher runs argon2id with at most `slots` hashes in flight. The others wait
+// their turn in a Line, and get ErrHashBusy when it is full or too slow.
 type Hasher struct {
-	slots  chan struct{}
-	wait   time.Duration
+	line   *Line
 	derive deriveFunc
 }
 
 // Slots is how many hashes may run at once.
-func (h *Hasher) Slots() int { return cap(h.slots) }
+func (h *Hasher) Slots() int { return h.line.places }
+
+// StopWaiting refuses everyone waiting for a turn, for a server that is stopping.
+func (h *Hasher) StopWaiting() { h.line.StopWaiting() }
 
 // NewHasher panics on fewer than one slot: that is a wiring mistake.
 func NewHasher(slots int, wait time.Duration) *Hasher {
 	if slots < 1 {
 		panic(fmt.Sprintf("auth: password hash slots must be at least 1, got %d", slots))
 	}
-	return &Hasher{slots: make(chan struct{}, slots), wait: wait, derive: argon2.IDKey}
+	return &Hasher{line: NewLine(slots, LineCapacity(slots, ProcessorShare()), wait), derive: argon2.IDKey}
+}
+
+type addressKey struct{}
+
+// WithAddress names the caller's network, so that addresses take turns.
+func WithAddress(ctx context.Context, address string) context.Context {
+	return context.WithValue(ctx, addressKey{}, address)
 }
 
 // HashSlots sizes the gate as the smaller of a CPU share and a memory share
@@ -101,16 +109,8 @@ func CheckHashBudget(slots int, limitBytes int64) error {
 }
 
 func (h *Hasher) acquire(ctx context.Context) (func(), error) {
-	timer := time.NewTimer(h.wait)
-	defer timer.Stop()
-	select {
-	case h.slots <- struct{}{}:
-		return func() { <-h.slots }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-timer.C:
-		return nil, ErrHashBusy
-	}
+	address, _ := ctx.Value(addressKey{}).(string)
+	return h.line.Enter(ctx, address)
 }
 
 // Hash returns an argon2id encoding of password.
@@ -135,7 +135,7 @@ func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 // Check reports whether password matches encoded. A hash that is malformed or
 // asks for more than our own parameters is refused without being computed:
 // stored hashes sit in a database the tenant can write. The error is only
-// ErrHashBusy or the context's.
+// ErrHashBusy, which also holds the context's when the caller has gone.
 func (h *Hasher) Check(ctx context.Context, password, encoded string) (bool, error) {
 	stored, ok := parseArgon2id(encoded)
 	if !ok {

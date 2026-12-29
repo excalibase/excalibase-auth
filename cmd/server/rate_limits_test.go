@@ -73,7 +73,7 @@ func loginAgain(t *testing.T, settings config.RateLimit, logs *logLines, n int) 
 	t.Cleanup(stop)
 	r := chi.NewRouter()
 	r.With(limits.Login).Post("/auth/{orgSlug}/{projectId}/login", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusUnauthorized)
 	})
 	codes := make([]int, 0, n)
 	for range n {
@@ -91,7 +91,7 @@ func TestNewRateLimits_WithAnUnreachableDatabaseCountsPerReplica(t *testing.T) {
 	settings.DatabaseURL = "postgres://nobody:secret-pw@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	var logs logLines
 	codes := loginAgain(t, settings, &logs, 6)
-	if want := "[200 200 200 200 200 429]"; fmt.Sprint(codes) != want {
+	if want := "[401 401 401 401 401 429]"; fmt.Sprint(codes) != want {
 		t.Fatalf("logins with an unreachable shared store = %v, want %s", codes, want)
 	}
 	if !logs.contain("auth.rate_limit.store_down") {

@@ -282,8 +282,8 @@ func TestHashSlotsAreAShareOfMemoryAndCPU(t *testing.T) {
 	}
 }
 
-func TestDefaultHashWaitIsHalfASecond(t *testing.T) {
-	if DefaultHashWait != 500*time.Millisecond {
+func TestDefaultHashWaitIsTenSeconds(t *testing.T) {
+	if DefaultHashWait != 10*time.Second {
 		t.Fatalf("wait = %v", DefaultHashWait)
 	}
 }
