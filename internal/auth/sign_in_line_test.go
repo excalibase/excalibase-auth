@@ -2,6 +2,10 @@ package auth
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -65,4 +69,42 @@ func TestHasherQueuesByAddressAndStopsWaiting(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("still waiting")
 	}
+}
+
+// Over a real connection: who closes the page leaves the line, no hash is run.
+func TestWhoClosesTheConnectionLeavesTheLine(t *testing.T) {
+	h := NewHasher(1, time.Minute)
+	release, err := h.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = h.Hash(r.Context(), "pw")
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(`{"password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if res, err := server.Client().Do(req); err == nil {
+			res.Body.Close()
+		}
+	}()
+	waits := func(n int) {
+		for deadline := time.Now().Add(3 * time.Second); h.line.Waiting() != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d waiting, want %d", h.line.Waiting(), n)
+			}
+		}
+	}
+	waits(1)
+	cancel()
+	<-done
+	waits(0)
 }

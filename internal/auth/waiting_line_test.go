@@ -75,29 +75,31 @@ func TestLineAddressesTakeTurns(t *testing.T) {
 
 func TestLineOneAddressHoldsAtMostItsShare(t *testing.T) {
 	for _, tc := range []struct{ holds, share int }{{500, 200}, {250, 200}, {100, 80}, {1, 1}} {
-		t.Run(fmt.Sprint(tc.holds), func(t *testing.T) {
-			l := NewLine(1, tc.holds, time.Minute)
-			release := take(t, l)
-			defer release()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			for range tc.share {
-				queued(t, l, ctx, "office", nothing)
-			}
-			start := time.Now()
-			if _, err := l.Enter(ctx, "office"); !errors.Is(err, ErrNoTurn) {
-				t.Fatalf("place %d of one address: %v", tc.share+1, err)
-			}
-			if since := time.Since(start); since > time.Second {
-				t.Fatalf("a full share was refused after %s, want at once", since)
-			}
-			if tc.holds > tc.share {
-				queued(t, l, ctx, "home", nothing)
-				if l.Waiting() != tc.share+1 {
-					t.Fatalf("another address was refused while the line had room")
-				}
-			}
-		})
+		t.Run(fmt.Sprint(tc.holds), func(t *testing.T) { oneAddressHolds(t, tc.holds, tc.share) })
+	}
+}
+
+func oneAddressHolds(t *testing.T, holds, share int) {
+	l := NewLine(1, holds, time.Minute)
+	release := take(t, l)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for range share {
+		queued(t, l, ctx, "office", nothing)
+	}
+	start := time.Now()
+	if _, err := l.Enter(ctx, "office"); !errors.Is(err, ErrNoTurn) {
+		t.Fatalf("place %d of one address: %v", share+1, err)
+	}
+	if since := time.Since(start); since > time.Second {
+		t.Fatalf("a full share was refused after %s, want at once", since)
+	}
+	if holds > share {
+		queued(t, l, ctx, "home", nothing)
+		if l.Waiting() != share+1 {
+			t.Fatalf("another address was refused while the line had room")
+		}
 	}
 }
 
