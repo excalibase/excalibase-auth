@@ -557,7 +557,7 @@ func (h *AuthHandler) exchangePassword(r *http.Request, projectID, email, passwo
 		return nil, 403, err
 	}
 
-	if status, err := h.countRightSignIn(r.Context(), projectID, user.ID); err != nil {
+	if status, err := h.countRightSignIn(r, projectID, user.ID); err != nil {
 		return nil, status, err
 	}
 
@@ -580,13 +580,14 @@ type tooManySignIns struct{ wait time.Duration }
 
 func (tooManySignIns) Error() string { return "too many sign-ins; try again shortly" }
 
-// countRightSignIn holds one account to its sign-ins a minute. Only who sent the
-// right password is ever told, and without the limit they would be signed in.
-func (h *AuthHandler) countRightSignIn(ctx context.Context, projectID string, userID int64) (int, error) {
+// countRightSignIn holds one account at one address to its sign-ins a minute.
+// Only who sent the right password is ever told: without the limit they would get
+// a session, with the second step still ahead where the account has it on.
+func (h *AuthHandler) countRightSignIn(r *http.Request, projectID string, userID int64) (int, error) {
 	if h.limits == nil {
 		return 0, nil
 	}
-	wait, err := h.limits.RightSignIn(ctx, projectID, userID)
+	wait, err := h.limits.RightSignIn(r.Context(), projectID, userID, h.addressKey(r))
 	if err != nil {
 		return http.StatusServiceUnavailable, errSignInUncounted
 	}

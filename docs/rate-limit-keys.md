@@ -54,7 +54,7 @@ Auth's scopes:
 |---|---|---|
 | `auth.register_ip` | client IP | `RATE_LIMIT_REGISTER_PER_IP` per window (also `/guest`) |
 | `auth.wrong_password_ip` | client IP | `RATE_LIMIT_LOGIN_PER_IP` wrong passwords per 10 minutes |
-| `auth.right_sign_in` | hashed project id and account id | 30 right passwords a minute, each of them a session |
+| `auth.right_sign_in` | hashed project id, account id and caller's network | 30 right passwords a minute from one address, each of them a session |
 | `auth.token_ip` | client IP | `RATE_LIMIT_TOKEN_PER_IP` per window (every `/token` grant but `password`) |
 | `auth.otp_ip` | client IP | `RATE_LIMIT_OTP_PER_IP` per window |
 | `auth.register_project` | project id | `RATE_LIMIT_REGISTER_PER_PROJECT` per window |

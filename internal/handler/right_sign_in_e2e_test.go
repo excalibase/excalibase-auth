@@ -17,6 +17,7 @@ import (
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/ratelimit"
+	"github.com/excalibase/auth/internal/testmysql"
 )
 
 func roomyLimits() middleware.RateLimitConfig {
@@ -54,8 +55,7 @@ func TestIntegration_OneAccountMaySignInThirtyTimesAMinute(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
-	limits := middleware.NewRateLimits(roomyLimits())
-	fx, cleanup := setupIntegrationFixture(t, func(h *AuthHandler) *AuthHandler { return h.WithRateLimits(limits) })
+	fx, cleanup := setupIntegrationFixture(t, limitedBehindAProxy)
 	defer cleanup()
 	for _, name := range []string{"busy", "other"} {
 		signInFrom(t, fx.srv, rlRegisterPath, "203.0.113.1", officePerson(name, "correct-horse"))
@@ -95,6 +95,57 @@ func TestIntegration_OneAccountMaySignInThirtyTimesAMinute(t *testing.T) {
 	}
 	if code := signInFrom(t, fx.srv, rlLoginPath, "203.0.113.9", officePerson("other", "correct-horse")).StatusCode; code != http.StatusOK {
 		t.Fatalf("another account: %d", code)
+	}
+	// The limit is for this account at this address: another address gets in.
+	if code := signInFrom(t, fx.srv, rlLoginPath, "198.51.100.7", officePerson("busy", "correct-horse")).StatusCode; code != http.StatusOK {
+		t.Fatalf("the same account from another address: %d", code)
+	}
+}
+
+// limitedBehindAProxy applies the limits and takes the caller's address from the
+// test server's own loopback, standing in for the proxy.
+func limitedBehindAProxy(h *AuthHandler) *AuthHandler {
+	config := roomyLimits()
+	return h.WithRateLimits(middleware.NewRateLimits(config)).WithTrustedProxies(config.TrustedProxyCIDRs)
+}
+
+// Whoever knows only the password must not keep the owner out (EXC-1419).
+func TestIntegration_AStrangerWithThePasswordDoesNotKeepTheOwnerOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	t.Run("postgres", func(t *testing.T) {
+		fx, cleanup := setupIntegrationFixture(t, limitedBehindAProxy)
+		defer cleanup()
+		strangerThenOwner(t, fx, "/auth/test-org/test-project")
+	})
+	t.Run("mysql", func(t *testing.T) {
+		var server *testmysql.Server
+		fx, _ := setupMySQLFixtureOn(t, false, &server, limitedBehindAProxy)
+		strangerThenOwner(t, fx, mysqlProject)
+	})
+}
+
+// strangerThenOwner sends 40 right passwords from one address and then signs in
+// 20 times from another, over both ways in.
+func strangerThenOwner(t *testing.T, fx *integrationFixture, project string) {
+	t.Helper()
+	person := officePerson("owner", "correct-horse")
+	if code := signInFrom(t, fx.srv, project+"/register", "192.0.2.1", person).StatusCode; code >= http.StatusMultipleChoices {
+		t.Fatalf("register: %d", code)
+	}
+	paths := []string{project + "/login", project + "/token"}
+	for i := range 40 {
+		signInFrom(t, fx.srv, paths[i%2], "203.0.113.9", person)
+	}
+	in := 0
+	for i := range 20 {
+		if signInFrom(t, fx.srv, paths[i%2], "198.51.100.7", person).StatusCode == http.StatusOK {
+			in++
+		}
+	}
+	if in != 20 {
+		t.Fatalf("the owner signed in %d of 20 times", in)
 	}
 }
 
