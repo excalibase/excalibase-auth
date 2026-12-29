@@ -93,17 +93,17 @@ func TestCheckRefusesAHashCostlierThanTheCurrentProfileWithoutComputingIt(t *tes
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
-			computed := false
+			costly := false
 			h := NewHasher(1, time.Second)
 			h.derive = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
-				computed = true
+				costly = costly || memory != argon2Memory || time != argon2Time || threads != argon2Threads
 				return make([]byte, keyLen)
 			}
 			encoded := fmt.Sprintf("$argon2id$v=19$%s$c2FsdHNhbHRzYWx0c2FsdA$a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U", params)
 			if ok, err := h.Check(context.Background(), "pw", encoded); ok || err != nil {
 				t.Fatalf("ok=%v err=%v, want a plain refusal", ok, err)
 			}
-			if computed {
+			if costly {
 				t.Fatal("a costlier hash was computed before being refused")
 			}
 		})

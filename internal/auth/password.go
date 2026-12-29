@@ -134,20 +134,28 @@ func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 
 // Check reports whether password matches encoded. A hash that is malformed or
 // asks for more than our own parameters is refused without being computed:
-// stored hashes sit in a database the tenant can write. The error is only
-// ErrHashBusy, which also holds the context's when the caller has gone.
+// stored hashes sit in a database the tenant can write. Every refusal still
+// takes one turn and one run of our own parameters, so its time does not tell
+// whether there is an account. The error is only ErrHashBusy, which also holds
+// the context's when the caller has gone.
 func (h *Hasher) Check(ctx context.Context, password, encoded string) (bool, error) {
-	stored, ok := parseArgon2id(encoded)
-	if !ok {
-		return false, nil
-	}
+	stored, readable := parseArgon2id(encoded)
 	release, err := h.acquire(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	key := h.derive([]byte(password), stored.salt, stored.time, stored.memory, stored.threads, uint32(len(stored.key)))
-	return subtle.ConstantTimeCompare(key, stored.key) == 1, nil
+	if readable {
+		key := h.derive([]byte(password), stored.salt, stored.time, stored.memory, stored.threads, uint32(len(stored.key)))
+		if subtle.ConstantTimeCompare(key, stored.key) == 1 {
+			return true, nil
+		}
+		if stored.atOurCost() {
+			return false, nil
+		}
+	}
+	h.derive([]byte(password), make([]byte, argon2SaltLen), argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
+	return false, nil
 }
 
 type storedHash struct {
@@ -180,6 +188,10 @@ func parseArgon2id(encoded string) (storedHash, bool) {
 		return storedHash{}, false
 	}
 	return s, true
+}
+
+func (s storedHash) atOurCost() bool {
+	return s.memory == argon2Memory && s.time == argon2Time && s.threads == argon2Threads
 }
 
 func withinOurCost(s storedHash) bool {
