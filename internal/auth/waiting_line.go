@@ -21,8 +21,11 @@ const (
 	// lineWait is the longest a person waits for a turn. It has to fit inside
 	// every time limit in front of the server.
 	lineWait = 10 * time.Second
-	// checksPerProcessor is how many checks a whole processor finishes within
-	// lineWait, at 20 ms each, so a line never holds more than it can serve.
+	// checksPerProcessor is how many right passwords a whole processor checks
+	// within lineWait, at 20 ms each. A caller is one place whatever its check
+	// costs; on the platform a refused password or a former hash costs about
+	// 100 ms, so a line full of those is served in part and the rest is told to
+	// come back after lineWait.
 	checksPerProcessor = 500
 	// maxPerAddress is the most places one address may hold, and never more than
 	// four fifths of a short line, so others still find room.
