@@ -40,15 +40,14 @@ func answeredWithin(conn net.Conn, limit time.Duration) int {
 }
 
 // EXC-1419: on every project route, one address may hold only so many bodies
-// that are still coming, and each only for the time a body may take.
+// that are still coming. TestServerRequestLimits holds how long each may take.
 func TestBodiesThatNeverEndAreBounded(t *testing.T) {
 	srv := httptest.NewServer(setupUnitRouter(t))
 	defer srv.Close()
 	validate := "/auth/test-org/test-project/validate"
-	started := time.Now()
-	first := endless(t, srv, validate)
+	open := []net.Conn{endless(t, srv, validate)}
 	for i := range signInsInProgressPerAddress - 1 {
-		endless(t, srv, []string{validate, rlLoginPath, rlTokenPath}[i%3])
+		open = append(open, endless(t, srv, []string{validate, rlLoginPath, rlTokenPath}[i%3]))
 	}
 	time.Sleep(500 * time.Millisecond)
 
@@ -66,19 +65,21 @@ func TestBodiesThatNeverEndAreBounded(t *testing.T) {
 	if keys.StatusCode != http.StatusOK {
 		t.Fatalf("a request with no body answered %d", keys.StatusCode)
 	}
-	if got := answeredWithin(first, signInBodyTime+3*time.Second); got != http.StatusBadRequest {
-		t.Fatalf("an unfinished body answered %d, want 400", got)
+	for _, conn := range open {
+		_ = conn.Close()
 	}
-	if took := time.Since(started); took < signInBodyTime-time.Second {
-		t.Fatalf("the body was ended after %s, before its time", took)
-	}
-	res, err := http.Post(srv.URL+validate, "application/json", strings.NewReader("not json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("the address got no place back: %d", res.StatusCode)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		res, err := http.Post(srv.URL+validate, "application/json", strings.NewReader("not json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode == http.StatusBadRequest {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the address got no place back: %d", res.StatusCode)
+		}
 	}
 }
 

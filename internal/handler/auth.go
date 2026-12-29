@@ -216,10 +216,10 @@ func (h *AuthHandler) Routes(r chi.Router) {
 	// The token-signing public keys, under the prefix the edge routes, so a
 	// customer backend verifies end-user tokens offline (EXC-600).
 	r.Get("/.well-known/jwks.json", h.JWKS)
-	// Bodies are bounded in time and number before one is read, on every project route.
+	// Bodies are bounded in number before one is read, on every project route; the
+	// server bounds the time each may take.
 	held := middleware.LimitBodiesInProgress(signInsInProgressPerAddress, h.addressKey)
 	r.Route("/{orgSlug}/{projectId}", func(r chi.Router) {
-		r.Use(middleware.BodyDeadline(signInBodyTime))
 		r.Use(chimw.RequestSize(middleware.MaxCredentialBody))
 		if h.projectIDs != nil {
 			r.Use(middleware.ResolveProject(h.projectIDs, h.admitLookup))
@@ -337,12 +337,9 @@ func (h *AuthHandler) addressKey(r *http.Request) string {
 	return ratelimit.ClientKey(h.clientIP(r))
 }
 
-// What one address may have open: as many as its places in the password line,
-// each with this long to send its body (EXC-1419).
-const (
-	signInsInProgressPerAddress = 200
-	signInBodyTime              = 10 * time.Second
-)
+// What one address may have open: as many as its places in the password line
+// (EXC-1419).
+const signInsInProgressPerAddress = 200
 
 // WithTrustedProxies sets the proxies whose X-Forwarded-For header the handler's
 // own per-IP throttles believe.
