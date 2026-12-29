@@ -2,12 +2,15 @@ package middleware
 
 import (
 	"bufio"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBodiesInProgressPerAddress(t *testing.T) {
@@ -76,5 +79,32 @@ func TestARefusedConnectionIsClosedAtOnce(t *testing.T) {
 	}
 	if _, err := server.Write([]byte("x")); err == nil {
 		t.Fatal("the connection is still open")
+	}
+}
+
+// The refused caller gets the whole answer on a real connection, also while its
+// own body is still to come.
+func TestARefusedCallerGetsTheWholeAnswer(t *testing.T) {
+	server := httptest.NewServer(LimitBodiesInProgress(0, func(*http.Request) string { return "a" })(http.NotFoundHandler()))
+	defer server.Close()
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusServiceUnavailable || !json.Valid(body) {
+		t.Fatalf("%d, %q, %v", res.StatusCode, body, err)
 	}
 }

@@ -70,9 +70,11 @@ func writeAndDrop(w http.ResponseWriter, body []byte) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 	// A client that left cannot be told more.
 	_, _ = w.Write(body)
-	// Taking the connection sends what was written. Where it cannot be taken,
-	// BodyDeadline still ends it.
-	if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+	// Sent first: taking the connection drops a body still buffered. Where it
+	// cannot be taken, the server's request time limit still ends it.
+	control := http.NewResponseController(w)
+	_ = control.Flush()
+	if conn, _, err := control.Hijack(); err == nil {
 		_ = conn.Close()
 	}
 }
