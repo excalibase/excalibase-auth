@@ -53,14 +53,14 @@ Auth's scopes:
 | Scope | Key | Budget |
 |---|---|---|
 | `auth.register_ip` | client IP | `RATE_LIMIT_REGISTER_PER_IP` per window (also `/guest`) |
-| `auth.login_ip` | client IP | `RATE_LIMIT_LOGIN_PER_IP` per window |
-| `auth.token_ip` | client IP | `RATE_LIMIT_TOKEN_PER_IP` per window |
+| `auth.wrong_password_ip` | client IP | `RATE_LIMIT_LOGIN_PER_IP` wrong passwords per 10 minutes |
+| `auth.right_sign_in` | hashed project id, account id and caller's network | 30 right passwords a minute from one address, each of them a session |
+| `auth.token_ip` | client IP | `RATE_LIMIT_TOKEN_PER_IP` per window (every `/token` grant but `password`) |
 | `auth.otp_ip` | client IP | `RATE_LIMIT_OTP_PER_IP` per window |
 | `auth.register_project` | project id | `RATE_LIMIT_REGISTER_PER_PROJECT` per window |
 | `auth.login_failures` | hashed project id and email | `RATE_LIMIT_LOGIN_FAILURES` per `RATE_LIMIT_LOGIN_FAILURE_WINDOW_SECONDS` |
 | `auth.login_failures.running` | hashed project id and email, plus a place number | one row per password check in progress, at most the failure limit, 30 s at the longest |
 | `auth.register_refund` | client IP | half the register budget: refunds of load refusals |
-| `auth.login_refund` | client IP | half the login budget |
 | `auth.token_refund` | client IP | half the token budget |
 
 The platform hashes `scope|key` the same way, but its scopes have no service prefix yet: `signup`, `access-key-failure`, `account-notice`, `mail-public`, `mail-confirm`, `mail-address`, `mail-send`, `unauth`, `vault-lifecycle`, `token-create`, `org-create`. None collides with an `auth.` scope. The platform and the engine should move to `platform.<name>` and `engine.<name>` so no two services can ever share a budget by accident.

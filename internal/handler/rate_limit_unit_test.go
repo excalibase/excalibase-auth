@@ -89,7 +89,6 @@ func TestRateLimit_RoutesReturn429ThenRecover(t *testing.T) {
 		body string
 	}{
 		{name: "register", path: rlRegisterPath, body: `{"email":"a@b.com","password":"pass1234","fullName":"Test"}`},
-		{name: "login", path: rlLoginPath, body: `{"email":"a@b.com","password":"pass1234"}`},
 		{name: "token", path: rlTokenPath, body: `{"grant_type":"refresh_token","refresh_token":"x"}`},
 		{name: "refresh shares the token budget", path: rlRefreshPath, body: `{"refreshToken":"x"}`},
 	}
@@ -196,13 +195,13 @@ func TestIntegration_RateLimit_LoginFailureCounterResetsOnSuccess(t *testing.T) 
 // of them must not use up the caller's per-IP budget (EXC-749).
 func TestRateLimit_HashBusyRefusalsDoNotSpendTheIPBudget(t *testing.T) {
 	limits := middleware.NewRateLimits(middleware.RateLimitConfig{
-		Window: time.Minute, LoginPerIP: 2, LoginFailures: 100, FailureWindow: time.Minute,
-	})
+		Window: time.Minute, TokenPerIP: 2, LoginFailures: 100, FailureWindow: time.Minute,
+	}, standingClock())
 	busy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeHashFailure(w, r, auth.ErrHashBusy)
 	})
 	r := chi.NewRouter()
-	r.With(limits.Login).Post("/login", busy.ServeHTTP)
+	r.With(limits.TokenPerIP).Post("/login", busy.ServeHTTP)
 	// Budget 2 plus one refund (half the budget): three refusals, then the
 	// limit applies, so a busy gate cannot switch it off for the database.
 	for i := 0; i < 6; i++ {

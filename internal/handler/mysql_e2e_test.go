@@ -33,7 +33,7 @@ func setupMySQLFixture(t *testing.T, requireVerification bool) (*integrationFixt
 }
 
 // setupMySQLFixtureOn also hands back the server, for a test that changes it.
-func setupMySQLFixtureOn(t *testing.T, requireVerification bool, started **testmysql.Server) (*integrationFixture, *stubSender) {
+func setupMySQLFixtureOn(t *testing.T, requireVerification bool, started **testmysql.Server, opts ...handlerOption) (*integrationFixture, *stubSender) {
 	t.Helper()
 	server := testmysql.Start(t)
 	*started = server
@@ -66,6 +66,9 @@ func setupMySQLFixtureOn(t *testing.T, requireVerification bool, started **testm
 	h := NewAuthHandler(mgr, jwtSvc, 604800)
 	h.dispatchMail = func(send func()) { send() }
 	h.SetEmail(sender, "")
+	for _, opt := range opts {
+		h = opt(h)
+	}
 	r := chi.NewRouter()
 	r.Route("/auth", h.Routes)
 	srv := httptest.NewServer(r)

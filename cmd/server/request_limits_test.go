@@ -262,23 +262,42 @@ func TestServerRequestLimits(t *testing.T) {
 		expectStatus(t, next, http.StatusOK)
 	})
 
-	run("many_at_once", func(t *testing.T, first net.Conn) {
-		open := []net.Conn{first}
-		for range 199 {
-			open = append(open, dial(t, address))
+	// Not beside the others: it takes every place this address has for a body.
+	t.Run("many_at_once", func(t *testing.T) { heldPlacesComeBack(t, address, late) })
+}
+
+// bodiesPerAddress is how many requests with a body one address may have open.
+const bodiesPerAddress = 200
+
+// heldPlacesComeBack fills an address's places with bodies that never end: the
+// next one is told to come back, and the time limit gives every place back.
+func heldPlacesComeBack(t *testing.T, address string, late time.Duration) {
+	const path = "/auth/acme/one/validate"
+	var open []net.Conn
+	for range bodiesPerAddress {
+		conn := dial(t, address)
+		// The server says 100 Continue when it starts to read the body, so
+		// the place is taken.
+		send(t, conn, strings.Replace(postHead(path, 100), "\r\n\r\n", "\r\nExpect: 100-continue\r\n\r\n", 1)+"{")
+		expectStatus(t, conn, http.StatusContinue)
+		open = append(open, conn)
+	}
+	normal := dial(t, address)
+	send(t, normal, healthRequest)
+	expectStatus(t, normal, http.StatusOK)
+	over := dial(t, address)
+	send(t, over, postHead(path, 2)+"{}")
+	expectStatus(t, over, http.StatusServiceUnavailable)
+	deadline := time.Now().Add(late)
+	for _, conn := range open {
+		_ = conn.SetReadDeadline(deadline)
+		if _, err := io.ReadAll(conn); err != nil {
+			t.Fatalf("still open: %v", err)
 		}
-		for _, conn := range open {
-			send(t, conn, postHead("/auth/acme/one/validate", 100)+"{")
-		}
-		normal := dial(t, address)
-		send(t, normal, healthRequest)
-		expectStatus(t, normal, http.StatusOK)
-		deadline := time.Now().Add(late)
-		for _, conn := range open {
-			_ = conn.SetReadDeadline(deadline)
-			if _, err := io.ReadAll(conn); err != nil {
-				t.Fatalf("still open: %v", err)
-			}
-		}
-	})
+	}
+	after := dial(t, address)
+	send(t, after, postHead(path, 2)+"{}")
+	if got := answer(t, bufio.NewReader(after)).StatusCode; got == http.StatusServiceUnavailable {
+		t.Fatal("the places were not given back")
+	}
 }

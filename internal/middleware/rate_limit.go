@@ -30,6 +30,10 @@ const (
 	// log label only, never a metric route.
 	routeRefund = "refund"
 
+	// wrongPasswordWindow is the window of RateLimitConfig.LoginPerIP. The
+	// platform's Studio sign-in has the same limit (EXC-1419).
+	wrongPasswordWindow = 10 * time.Minute
+
 	grantPassword = "password"
 
 	// errRateLimitUnavailable is the refusal when the shared store cannot
@@ -40,7 +44,9 @@ const (
 
 // RateLimitConfig is the middleware's view of the limits. Per-IP and
 // per-project limiters share Window; the login failure lock uses
-// FailureWindow.
+// FailureWindow. LoginPerIP is the wrong passwords one address may send in
+// wrongPasswordWindow, over /login and the /token password grant together;
+// right passwords are never counted.
 type RateLimitConfig struct {
 	Window             time.Duration
 	RegisterPerIP      int
@@ -72,13 +78,12 @@ func RateLimitConfigFrom(cfg config.RateLimit) RateLimitConfig {
 // stored key is sha256(scope + "|" + key). See docs/rate-limit-keys.md.
 const (
 	scopeRegisterIP      = "auth.register_ip"
-	scopeLoginIP         = "auth.login_ip"
+	scopeWrongPasswordIP = "auth.wrong_password_ip"
 	scopeTokenIP         = "auth.token_ip"
 	scopeRegisterProject = "auth.register_project"
 	scopeLoginFailures   = "auth.login_failures"
 	scopeOTPIP           = "auth.otp_ip"
 	scopeRegisterRefund  = "auth.register_refund"
-	scopeLoginRefund     = "auth.login_refund"
 	scopeTokenRefund     = "auth.token_refund"
 )
 
@@ -89,16 +94,16 @@ const (
 // legacy and OAuth2-shaped entry points cannot be played against each other.
 type RateLimits struct {
 	registerIP      ratelimit.Budget
-	loginIP         ratelimit.Budget
+	wrongPasswordIP ratelimit.Budget
 	tokenIP         ratelimit.Budget
 	registerProject ratelimit.Budget
 	loginFailures   ratelimit.Budget
 	otpIP           ratelimit.Budget
+	rightSignIns    ratelimit.Budget
 	// Refunds of a load refusal are themselves capped per client and window:
 	// the attempt still cost a pool and account lookup, so a busy gate must
 	// not switch the per-IP limit off for the database.
 	registerRefunds ratelimit.Budget
-	loginRefunds    ratelimit.Budget
 	tokenRefunds    ratelimit.Budget
 	trusted         []*net.IPNet
 	waiting         waitingRoom
@@ -119,13 +124,13 @@ func NewRateLimits(cfg RateLimitConfig, opts ...ratelimit.Option) *RateLimits {
 func NewRateLimitsFrom(cfg RateLimitConfig, budget ratelimit.Factory) *RateLimits {
 	return &RateLimits{
 		registerIP:      budget(scopeRegisterIP, cfg.RegisterPerIP, cfg.Window),
-		loginIP:         budget(scopeLoginIP, cfg.LoginPerIP, cfg.Window),
+		wrongPasswordIP: budget(scopeWrongPasswordIP, cfg.LoginPerIP, wrongPasswordWindow),
 		tokenIP:         budget(scopeTokenIP, cfg.TokenPerIP, cfg.Window),
 		registerProject: budget(scopeRegisterProject, cfg.RegisterPerProject, cfg.Window),
 		loginFailures:   budget(scopeLoginFailures, cfg.LoginFailures, cfg.FailureWindow),
 		otpIP:           budget(scopeOTPIP, cfg.OTPPerIP, cfg.Window),
+		rightSignIns:    budget(scopeRightSignIn, rightSignInsPerAccount, rightSignInWindow),
 		registerRefunds: budget(scopeRegisterRefund, refundAllowance(cfg.RegisterPerIP), cfg.Window),
-		loginRefunds:    budget(scopeLoginRefund, refundAllowance(cfg.LoginPerIP), cfg.Window),
 		tokenRefunds:    budget(scopeTokenRefund, refundAllowance(cfg.TokenPerIP), cfg.Window),
 		trusted:         cfg.TrustedProxyCIDRs,
 		checkWait:       maxCheckWait,
@@ -196,25 +201,19 @@ func (rl *RateLimits) OTP(next http.Handler) http.Handler {
 	})
 }
 
-// Login throttles POST /login per client IP and locks an identity after
-// repeated failures.
+// Login locks an identity after repeated failures, and a client address after
+// many wrong passwords. Nothing limits how many right ones an address sends.
 func (rl *RateLimits) Login(next http.Handler) http.Handler {
-	guarded := identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) signIn[domain.LoginRequest] {
+	guarded := rl.wrongPasswords(routeLogin, identityGuard(rl, next, routeLogin, func(body domain.LoginRequest) signIn[domain.LoginRequest] {
 		return signIn[domain.LoginRequest]{body, body.Email, body.Password, true}
-	})
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = timedRequest(r)
-		ip := rl.clientIP(r)
-		hit, ok := admit(w, r, routeLogin, rl.loginIP, ip)
-		if !ok {
-			return
-		}
-		serveRefundingBusy(w, r, guarded, rl.loginRefunds, ip, func() { refund(r.Context(), rl.loginIP, ip, hit) })
+		guarded.ServeHTTP(w, timedRequest(r))
 	})
 }
 
-// Token throttles POST /token per client IP; the password grant additionally
-// shares the /login identity lock.
+// Token throttles POST /token: the password grant as /login does, sharing both
+// limits, and every other grant by the /token per-IP budget.
 func (rl *RateLimits) Token(next http.Handler) http.Handler {
 	guarded := identityGuard(rl, next, routeToken, func(body domain.TokenRequest) signIn[domain.TokenRequest] {
 		if body.GrantType != grantPassword {
@@ -224,7 +223,50 @@ func (rl *RateLimits) Token(next http.Handler) http.Handler {
 		held := domain.TokenRequest{GrantType: body.GrantType, Email: body.Email, Password: body.Password}
 		return signIn[domain.TokenRequest]{held, body.Email, body.Password, true}
 	})
-	return rl.tokenBudget(guarded)
+	password, other := rl.wrongPasswords(routeToken, guarded), rl.tokenBudget(guarded)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = timedRequest(r)
+		// A body that cannot be read goes the budgeted way, where the guard refuses it.
+		body, err := RequestBody[domain.TokenRequest](r)
+		if err != nil {
+			other.ServeHTTP(w, r)
+			return
+		}
+		r = withRequestBody(r, body)
+		if body.GrantType == grantPassword {
+			password.ServeHTTP(w, r)
+			return
+		}
+		other.ServeHTTP(w, r)
+	})
+}
+
+// wrongPasswords refuses an address that has used up its wrong passwords, and
+// counts each answer that says the password was wrong: the 401 an unknown
+// account gets too. Guesses still waiting are not counted yet.
+func (rl *RateLimits) wrongPasswords(route string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := rl.clientIP(r)
+		decision, err := rl.wrongPasswordIP.Exhausted(r.Context(), ip)
+		if err != nil {
+			refuseUncounted(w, route, err)
+			return
+		}
+		if decision.Blocked() {
+			reject(w, route, decision)
+			return
+		}
+		answer := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(answer, r)
+		if answer.Status() != http.StatusUnauthorized {
+			return
+		}
+		// A caller that has hung up still pays for the guess.
+		ctx := ratelimit.WithStoreTime(context.WithoutCancel(r.Context()))
+		if _, err := rl.wrongPasswordIP.Allow(ctx, ip); err != nil {
+			logStoreFailure(route, err)
+		}
+	})
 }
 
 // TokenPerIP draws a request from the /token per-IP budget and nothing else,

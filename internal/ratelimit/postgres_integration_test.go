@@ -3,17 +3,14 @@ package ratelimit_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/excalibase/auth/internal/ratelimit"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 // platformTable is the control plane's migration 000133_shared_rate_limits,
@@ -27,67 +24,43 @@ const platformTable = `CREATE TABLE shared_rate_limits (
 CREATE INDEX shared_rate_limits_expires_at_idx ON shared_rate_limits (expires_at);`
 
 // leastPrivilege is the role docs/rate-limit-keys.md tells operators to make.
-const leastPrivilege = `CREATE ROLE auth_ratelimit LOGIN PASSWORD 'limiter';
-GRANT SELECT, INSERT, UPDATE, DELETE ON shared_rate_limits TO auth_ratelimit;`
+const leastPrivilege = `GRANT SELECT, INSERT, UPDATE, DELETE ON shared_rate_limits TO auth_ratelimit;`
 
 const (
 	loginScope = "auth.login_ip"
 	clientIP   = "203.0.113.7"
 )
 
+// sharedDB is one database, seen by its owner and by the limiter role.
 type sharedDB struct {
 	admin   *pgxpool.Pool
 	limiter string // DSN of the least-privilege role
 }
 
-var (
-	dbContainer *postgres.PostgresContainer
-	dbOnce      sync.Once
-	db          sharedDB
-	dbErr       error
-)
+// db is the database of the running test; these tests do not run in parallel.
+var db sharedDB
 
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if db.admin != nil {
-		db.admin.Close()
-	}
-	if dbContainer != nil {
-		_ = dbContainer.Terminate(context.Background())
-	}
-	os.Exit(code)
-}
+// ensureRole makes the documented role once per server: roles outlive the
+// databases the tests are given.
+const ensureRole = `DO $$ BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'auth_ratelimit') THEN
+		CREATE ROLE auth_ratelimit LOGIN PASSWORD 'limiter';
+	END IF;
+END $$;`
 
-func startDB() (sharedDB, error) {
-	ctx := context.Background()
-	container, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("platform"), postgres.WithUsername("platform"), postgres.WithPassword("platform"),
-		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").
-			WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
+func startDB(t *testing.T) sharedDB {
+	t.Helper()
+	database := testpg.New(t)
+	admin, err := pgxpool.New(context.Background(), database.DSN())
 	if err != nil {
-		return sharedDB{}, err
+		t.Fatal(err)
 	}
-	dbContainer = container
-	host, err := container.Host(ctx)
-	if err != nil {
-		return sharedDB{}, err
+	t.Cleanup(admin.Close)
+	if _, err := admin.Exec(context.Background(), platformTable+ensureRole+leastPrivilege); err != nil {
+		t.Fatal(err)
 	}
-	port, err := container.MappedPort(ctx, "5432/tcp")
-	if err != nil {
-		return sharedDB{}, err
-	}
-	dsn := func(user, password string) string {
-		return fmt.Sprintf("postgres://%s:%s@%s:%s/platform?sslmode=disable", user, password, host, port.Port())
-	}
-	admin, err := pgxpool.New(ctx, dsn("platform", "platform"))
-	if err != nil {
-		return sharedDB{}, err
-	}
-	if _, err := admin.Exec(ctx, platformTable+leastPrivilege); err != nil {
-		return sharedDB{}, err
-	}
-	return sharedDB{admin: admin, limiter: dsn("auth_ratelimit", "limiter")}, nil
+	return sharedDB{admin: admin, limiter: fmt.Sprintf("postgres://auth_ratelimit:limiter@%s:%s/%s?sslmode=disable",
+		database.Host, database.Port, database.Name)}
 }
 
 // replicaStore is a limiter store on its own pool, connected as the
@@ -107,13 +80,7 @@ func setup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	dbOnce.Do(func() { db, dbErr = startDB() })
-	if dbErr != nil {
-		t.Fatal(dbErr)
-	}
-	if _, err := db.admin.Exec(context.Background(), "TRUNCATE shared_rate_limits"); err != nil {
-		t.Fatal(err)
-	}
+	db = startDB(t)
 }
 
 func TestIntegration_TwoReplicasShareOneBudget(t *testing.T) {
@@ -346,4 +313,26 @@ func hitsOf(t *testing.T, scope, key string) int {
 		t.Fatal(err)
 	}
 	return hits
+}
+
+// An address is free again when its window ends, not only when the sweep has
+// deleted the row (EXC-1419).
+func TestExhaustedAllowsAgainWhenTheWindowHasEnded(t *testing.T) {
+	setup(t)
+	// The window is ended by hand: the database's clock cannot be held still.
+	const window = time.Minute
+	budget := replicaStore(t).Budget(loginScope, 1, window)
+	ctx := context.Background()
+	if decision, err := budget.Allow(ctx, clientIP); err != nil || !decision.Allowed {
+		t.Fatalf("first: %+v %v", decision, err)
+	}
+	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || decision.Allowed {
+		t.Fatalf("inside the window: %+v %v", decision, err)
+	}
+	if _, err := db.admin.Exec(ctx, "UPDATE shared_rate_limits SET expires_at = now()"); err != nil {
+		t.Fatal(err)
+	}
+	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || !decision.Allowed {
+		t.Fatalf("after the window: %+v %v", decision, err)
+	}
 }

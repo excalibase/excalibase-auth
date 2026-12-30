@@ -104,8 +104,8 @@ func (failing) Reserve(context.Context, string) (ratelimit.Admission, error) {
 }
 
 // failingScope keeps every budget in memory except scope, which errors.
-func failingScope(scope string) ratelimit.Factory {
-	memory := ratelimit.MemoryFactory()
+func failingScope(scope string, opts ...ratelimit.Option) ratelimit.Factory {
+	memory := ratelimit.MemoryFactory(opts...)
 	return func(name string, limit int, window time.Duration) ratelimit.Budget {
 		if name == scope {
 			return failing{}
@@ -157,15 +157,15 @@ func TestRateLimits_ScopesFollowTheServiceDotNameConvention(t *testing.T) {
 		return memory(scope, limit, window)
 	})
 	want := map[string]budgetSpec{
-		"auth.register_ip":      {cfg.RegisterPerIP, cfg.Window},
-		"auth.login_ip":         {cfg.LoginPerIP, cfg.Window},
-		"auth.token_ip":         {cfg.TokenPerIP, cfg.Window},
-		"auth.register_project": {cfg.RegisterPerProject, cfg.Window},
-		"auth.login_failures":   {cfg.LoginFailures, cfg.FailureWindow},
-		"auth.otp_ip":           {cfg.OTPPerIP, cfg.Window},
-		"auth.register_refund":  {refundAllowance(cfg.RegisterPerIP), cfg.Window},
-		"auth.login_refund":     {refundAllowance(cfg.LoginPerIP), cfg.Window},
-		"auth.token_refund":     {refundAllowance(cfg.TokenPerIP), cfg.Window},
+		"auth.register_ip":       {cfg.RegisterPerIP, cfg.Window},
+		"auth.wrong_password_ip": {cfg.LoginPerIP, wrongPasswordWindow},
+		"auth.token_ip":          {cfg.TokenPerIP, cfg.Window},
+		"auth.right_sign_in":     {rightSignInsPerAccount, rightSignInWindow},
+		"auth.register_project":  {cfg.RegisterPerProject, cfg.Window},
+		"auth.login_failures":    {cfg.LoginFailures, cfg.FailureWindow},
+		"auth.otp_ip":            {cfg.OTPPerIP, cfg.Window},
+		"auth.register_refund":   {refundAllowance(cfg.RegisterPerIP), cfg.Window},
+		"auth.token_refund":      {refundAllowance(cfg.TokenPerIP), cfg.Window},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("scopes %v, want %v", got, want)
@@ -247,10 +247,10 @@ func (c *cancelOnWrite) WriteHeader(code int) {
 // A refund allowance the store cannot count keeps the charge, or a store
 // outage would give every busy refusal its hit back.
 func TestSharedRateLimits_UncountableRefundKeepsCharge(t *testing.T) {
-	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeLoginRefund))
+	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeTokenRefund, standingClock()))
 	r := chi.NewRouter()
 	r.Route("/auth/{orgSlug}/{projectId}", func(r chi.Router) {
-		r.With(limits.Login).Post("/login", busyHandler().ServeHTTP)
+		r.With(limits.TokenPerIP).Post("/login", busyHandler().ServeHTTP)
 	})
 	limited := 0
 	for i := 0; i < 6; i++ {

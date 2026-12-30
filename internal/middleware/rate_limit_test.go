@@ -82,36 +82,38 @@ func post(r http.Handler, path, ip, body string) *httptest.ResponseRecorder {
 
 func TestRateLimit_PerIPThresholds(t *testing.T) {
 	tests := []struct {
-		name  string
-		path  string
-		limit int
+		name, path, body string
+		limit, status    int
+		window           time.Duration
 	}{
-		{name: "register", path: testRegisterPath, limit: 2},
-		{name: "login", path: testLoginPath, limit: 3},
-		{name: "token", path: testTokenPath, limit: 4},
+		{"register", testRegisterPath, loginBody, 2, http.StatusOK, time.Minute},
+		{"wrong passwords", testLoginPath, loginBody, 3, http.StatusUnauthorized, wrongPasswordWindow},
+		{"token", testTokenPath, refreshGrantBody, 4, http.StatusOK, time.Minute},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-			r := newTestRouter(testConfig(), clock, http.StatusOK)
+			cfg := testConfig()
+			cfg.LoginFailures = 100
+			r := newTestRouter(cfg, clock, tt.status)
 
 			for i := 0; i < tt.limit; i++ {
-				if rr := post(r, tt.path, "203.0.113.1", loginBody); rr.Code == http.StatusTooManyRequests {
+				if rr := post(r, tt.path, "203.0.113.1", tt.body); rr.Code == http.StatusTooManyRequests {
 					t.Fatalf("request %d: unexpectedly limited", i+1)
 				}
 			}
-			rr := post(r, tt.path, "203.0.113.1", loginBody)
+			rr := post(r, tt.path, "203.0.113.1", tt.body)
 			if rr.Code != http.StatusTooManyRequests {
 				t.Fatalf("request %d: got %d, want 429", tt.limit+1, rr.Code)
 			}
 			assertRateLimitedResponse(t, rr)
 
-			if rr := post(r, tt.path, "203.0.113.2", loginBody); rr.Code == http.StatusTooManyRequests {
+			if rr := post(r, tt.path, "203.0.113.2", tt.body); rr.Code == http.StatusTooManyRequests {
 				t.Fatal("other IP must not share the budget")
 			}
 
-			clock.Advance(time.Minute)
-			if rr := post(r, tt.path, "203.0.113.1", loginBody); rr.Code == http.StatusTooManyRequests {
+			clock.Advance(tt.window)
+			if rr := post(r, tt.path, "203.0.113.1", tt.body); rr.Code == http.StatusTooManyRequests {
 				t.Fatal("budget must recover after the window")
 			}
 		})
@@ -409,17 +411,17 @@ func busyHandler() http.Handler {
 // spend the per-IP or per-project budget.
 func TestRateLimit_BusyRefusalIsRefunded(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
-	cfg := testConfig() // login budget 3, so one refund a window
+	cfg := testConfig() // token budget 4, so two refunds a window
 	limits := NewRateLimits(cfg, ratelimit.WithClock(clock.Now))
 	r := chi.NewRouter()
 	r.Route("/auth/{orgSlug}/{projectId}", func(r chi.Router) {
-		r.With(limits.Login).Post("/login", busyHandler().ServeHTTP)
+		r.With(limits.TokenPerIP).Post("/login", busyHandler().ServeHTTP)
 	})
 	codes := []int{}
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 8; i++ {
 		codes = append(codes, post(r, testLoginPath, "9.9.9.9", loginBody).Code)
 	}
-	want := []int{503, 503, 503, 503, 429, 429}
+	want := []int{503, 503, 503, 503, 503, 503, 429, 429}
 	for i := range want {
 		if codes[i] != want[i] {
 			t.Fatalf("codes %v, want %v: refunds are capped per IP per window so a busy gate cannot switch the limit off", codes, want)
@@ -438,7 +440,7 @@ func TestRateLimit_RefundsAreBoundedPerIP(t *testing.T) {
 	})
 	limited := 0
 	for i := 0; i < 20; i++ {
-		if post(r, testTokenPath, "9.9.9.9", `{"grant_type":"password","email":"a@b.c"}`).Code == http.StatusTooManyRequests {
+		if post(r, testTokenPath, "9.9.9.9", refreshGrantBody).Code == http.StatusTooManyRequests {
 			limited++
 		}
 	}
@@ -446,7 +448,7 @@ func TestRateLimit_RefundsAreBoundedPerIP(t *testing.T) {
 		t.Fatal("twenty busy refusals never hit the per-IP limit")
 	}
 	clock.Advance(time.Minute)
-	if post(r, testTokenPath, "9.9.9.9", `{"grant_type":"password","email":"a@b.c"}`).Code != http.StatusServiceUnavailable {
+	if post(r, testTokenPath, "9.9.9.9", refreshGrantBody).Code != http.StatusServiceUnavailable {
 		t.Fatal("the budget must recover after the window")
 	}
 }
@@ -504,10 +506,10 @@ func TestRateLimit_OtherServerErrorsStillSpendTheBudget(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	r := newTestRouter(testConfig(), clock, http.StatusServiceUnavailable)
 	codes := []int{}
-	for i := 0; i < 4; i++ {
-		codes = append(codes, post(r, testLoginPath, "9.9.9.9", loginBody).Code)
+	for i := 0; i < 5; i++ {
+		codes = append(codes, post(r, testTokenPath, "9.9.9.9", refreshGrantBody).Code)
 	}
-	if codes[3] != http.StatusTooManyRequests {
-		t.Fatalf("codes %v: the fourth must be 429", codes)
+	if codes[4] != http.StatusTooManyRequests {
+		t.Fatalf("codes %v: the fifth must be 429", codes)
 	}
 }
