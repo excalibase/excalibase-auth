@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,13 @@ func roomyLimits() middleware.RateLimitConfig {
 		RegisterPerProject: 1000, LoginFailures: 1000, FailureWindow: 15 * time.Minute,
 		TrustedProxyCIDRs: []*net.IPNet{loopback},
 	}
+}
+
+// standingClock gives the limiter a time that does not move, so what a limit has
+// used does not come back while a slow machine is still counting up to it.
+func standingClock() ratelimit.Option {
+	at := time.Unix(1_700_000_000, 0)
+	return ratelimit.WithClock(func() time.Time { return at })
 }
 
 // signInFrom posts a sign-in as a caller at address and returns the answer.
@@ -106,7 +114,7 @@ func TestIntegration_OneAccountMaySignInThirtyTimesAMinute(t *testing.T) {
 // test server's own loopback, standing in for the proxy.
 func limitedBehindAProxy(h *AuthHandler) *AuthHandler {
 	config := roomyLimits()
-	return h.WithRateLimits(middleware.NewRateLimits(config)).WithTrustedProxies(config.TrustedProxyCIDRs)
+	return h.WithRateLimits(middleware.NewRateLimits(config, standingClock())).WithTrustedProxies(config.TrustedProxyCIDRs)
 }
 
 // Whoever knows only the password must not keep the owner out (EXC-1419).
@@ -188,6 +196,12 @@ func TestIntegration_ASecondAddressGetsTheNextTurn(t *testing.T) {
 		return h.WithRateLimits(limits).WithHasher(hasher).WithTrustedProxies(roomyLimits().TrustedProxyCIDRs)
 	})
 	defer cleanup()
+	// The test holds the only turn until everybody is in the line.
+	line := (*auth.Line)(reflect.ValueOf(hasher).Elem().FieldByName("line").UnsafePointer())
+	release, free := line.TryEnter()
+	if !free {
+		t.Fatal("the only turn is taken")
+	}
 	const flood = 60
 	var served atomic.Int64
 	var wg sync.WaitGroup
@@ -199,15 +213,27 @@ func TestIntegration_ASecondAddressGetsTheNextTurn(t *testing.T) {
 			served.Add(1)
 		}()
 	}
-	time.Sleep(150 * time.Millisecond)
-	before := served.Load()
-	signInFrom(t, fx.srv, rlLoginPath, "198.51.100.7", officePerson("late", "wrong-horse"))
-	between := served.Load() - before
+	waitForLine(t, line, flood)
+	answered := make(chan int64, 1)
+	go func() {
+		signInFrom(t, fx.srv, rlLoginPath, "198.51.100.7", officePerson("late", "wrong-horse"))
+		answered <- served.Load()
+	}()
+	waitForLine(t, line, flood+1)
+	release()
+	between := <-answered
 	wg.Wait()
-	if before > flood/2 {
-		t.Skipf("the line was not full: %d of %d already answered", before, flood)
-	}
 	if between > 8 {
 		t.Fatalf("%d of the first address were served before the second got its turn", between)
+	}
+}
+
+// waitForLine returns once n callers wait for a turn.
+func waitForLine(t *testing.T, line *auth.Line, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); line.Waiting() != n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d waiting, want %d", line.Waiting(), n)
+		}
 	}
 }

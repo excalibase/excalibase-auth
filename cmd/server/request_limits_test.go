@@ -276,13 +276,15 @@ func heldPlacesComeBack(t *testing.T, address string, late time.Duration) {
 	var open []net.Conn
 	for range bodiesPerAddress {
 		conn := dial(t, address)
-		send(t, conn, postHead(path, 100)+"{")
+		// The server says 100 Continue when it starts to read the body, so
+		// the place is taken.
+		send(t, conn, strings.Replace(postHead(path, 100), "\r\n\r\n", "\r\nExpect: 100-continue\r\n\r\n", 1)+"{")
+		expectStatus(t, conn, http.StatusContinue)
 		open = append(open, conn)
 	}
 	normal := dial(t, address)
 	send(t, normal, healthRequest)
 	expectStatus(t, normal, http.StatusOK)
-	time.Sleep(500 * time.Millisecond)
 	over := dial(t, address)
 	send(t, over, postHead(path, 2)+"{}")
 	expectStatus(t, over, http.StatusServiceUnavailable)

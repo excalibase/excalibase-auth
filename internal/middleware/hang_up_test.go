@@ -25,7 +25,7 @@ func (b liveOnly) Allow(ctx context.Context, key string) (ratelimit.Decision, er
 
 // EXC-1419: a guesser who hangs up before the answer still pays for the guess.
 func TestACallerWhoHangsUpStillPaysForAWrongPassword(t *testing.T) {
-	memory := ratelimit.MemoryFactory()
+	memory := ratelimit.MemoryFactory(standingClock())
 	limits := NewRateLimitsFrom(officeConfig(), func(scope string, limit int, window time.Duration) ratelimit.Budget {
 		return liveOnly{memory(scope, limit, window)}
 	})

@@ -38,6 +38,12 @@ func answering(code int) *atomic.Int64 {
 	return status
 }
 
+// standingClock gives the limiter a time that does not move, so what a limit has
+// used does not come back while a slow machine is still counting up to it.
+func standingClock() ratelimit.Option {
+	return ratelimit.WithClock((&fakeClock{now: time.Unix(1_700_000_000, 0)}).Now)
+}
+
 func TestOneAddressMaySendAHundredWrongPasswords(t *testing.T) {
 	status := answering(http.StatusUnauthorized)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -126,7 +132,7 @@ func TestAWrongPasswordThatCannotBeCountedKeepsItsAnswer(t *testing.T) {
 }
 
 func TestWrongPasswordsSentAtOnceAreAllCounted(t *testing.T) {
-	r := signInRouter(NewRateLimits(officeConfig()), answering(http.StatusUnauthorized))
+	r := signInRouter(NewRateLimits(officeConfig(), standingClock()), answering(http.StatusUnauthorized))
 	var wg sync.WaitGroup
 	for range 200 {
 		wg.Add(1)

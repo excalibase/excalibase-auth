@@ -319,7 +319,8 @@ func hitsOf(t *testing.T, scope, key string) int {
 // deleted the row (EXC-1419).
 func TestExhaustedAllowsAgainWhenTheWindowHasEnded(t *testing.T) {
 	setup(t)
-	const window = 500 * time.Millisecond
+	// The window is ended by hand: the database's clock cannot be held still.
+	const window = time.Minute
 	budget := replicaStore(t).Budget(loginScope, 1, window)
 	ctx := context.Background()
 	if decision, err := budget.Allow(ctx, clientIP); err != nil || !decision.Allowed {
@@ -328,7 +329,9 @@ func TestExhaustedAllowsAgainWhenTheWindowHasEnded(t *testing.T) {
 	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || decision.Allowed {
 		t.Fatalf("inside the window: %+v %v", decision, err)
 	}
-	time.Sleep(window + 100*time.Millisecond)
+	if _, err := db.admin.Exec(ctx, "UPDATE shared_rate_limits SET expires_at = now()"); err != nil {
+		t.Fatal(err)
+	}
 	if decision, err := budget.Exhausted(ctx, clientIP); err != nil || !decision.Allowed {
 		t.Fatalf("after the window: %+v %v", decision, err)
 	}

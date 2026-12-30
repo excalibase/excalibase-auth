@@ -13,8 +13,19 @@ import (
 	"github.com/excalibase/auth/internal/middleware"
 )
 
+// held is endless once the server has started to read the body, so its place is
+// taken: that is when the server says 100 Continue.
+func held(t *testing.T, srv *httptest.Server, path string) net.Conn {
+	t.Helper()
+	conn := endless(t, srv, path, "Expect: 100-continue\r\n")
+	if got := answeredWithin(conn, 20*time.Second); got != http.StatusContinue {
+		t.Fatalf("%s did not start to read the body: %d", path, got)
+	}
+	return conn
+}
+
 // endless sends a request whose body never ends and returns the connection.
-func endless(t *testing.T, srv *httptest.Server, path string) net.Conn {
+func endless(t *testing.T, srv *httptest.Server, path string, headers ...string) net.Conn {
 	t.Helper()
 	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
 	if err != nil {
@@ -22,7 +33,7 @@ func endless(t *testing.T, srv *httptest.Server, path string) net.Conn {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"+
-		"Content-Length: 1000\r\n\r\n{\"token\":\"a", path); err != nil {
+		"%sContent-Length: 1000\r\n\r\n{\"token\":\"a", path, strings.Join(headers, "")); err != nil {
 		t.Fatal(err)
 	}
 	return conn
@@ -43,13 +54,14 @@ func answeredWithin(conn net.Conn, limit time.Duration) int {
 // that are still coming. TestServerRequestLimits holds how long each may take.
 func TestBodiesThatNeverEndAreBounded(t *testing.T) {
 	srv := httptest.NewServer(setupUnitRouter(t))
-	defer srv.Close()
+	// A cleanup, so it runs after the connections are closed: the server waits
+	// for every body, and a failed test would hang instead.
+	t.Cleanup(srv.Close)
 	validate := "/auth/test-org/test-project/validate"
-	open := []net.Conn{endless(t, srv, validate)}
+	open := []net.Conn{held(t, srv, validate)}
 	for i := range signInsInProgressPerAddress - 1 {
-		open = append(open, endless(t, srv, []string{validate, rlLoginPath, rlTokenPath}[i%3]))
+		open = append(open, held(t, srv, []string{validate, rlLoginPath, rlTokenPath}[i%3]))
 	}
-	time.Sleep(500 * time.Millisecond)
 
 	for _, path := range []string{validate, rlLoginPath, rlTokenPath} {
 		refused := endless(t, srv, path)

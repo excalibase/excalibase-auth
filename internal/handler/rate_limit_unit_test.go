@@ -196,7 +196,7 @@ func TestIntegration_RateLimit_LoginFailureCounterResetsOnSuccess(t *testing.T) 
 func TestRateLimit_HashBusyRefusalsDoNotSpendTheIPBudget(t *testing.T) {
 	limits := middleware.NewRateLimits(middleware.RateLimitConfig{
 		Window: time.Minute, TokenPerIP: 2, LoginFailures: 100, FailureWindow: time.Minute,
-	})
+	}, standingClock())
 	busy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeHashFailure(w, r, auth.ErrHashBusy)
 	})

@@ -104,8 +104,8 @@ func (failing) Reserve(context.Context, string) (ratelimit.Admission, error) {
 }
 
 // failingScope keeps every budget in memory except scope, which errors.
-func failingScope(scope string) ratelimit.Factory {
-	memory := ratelimit.MemoryFactory()
+func failingScope(scope string, opts ...ratelimit.Option) ratelimit.Factory {
+	memory := ratelimit.MemoryFactory(opts...)
 	return func(name string, limit int, window time.Duration) ratelimit.Budget {
 		if name == scope {
 			return failing{}
@@ -247,7 +247,7 @@ func (c *cancelOnWrite) WriteHeader(code int) {
 // A refund allowance the store cannot count keeps the charge, or a store
 // outage would give every busy refusal its hit back.
 func TestSharedRateLimits_UncountableRefundKeepsCharge(t *testing.T) {
-	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeTokenRefund))
+	limits := NewRateLimitsFrom(testConfig(), failingScope(scopeTokenRefund, standingClock()))
 	r := chi.NewRouter()
 	r.Route("/auth/{orgSlug}/{projectId}", func(r chi.Router) {
 		r.With(limits.TokenPerIP).Post("/login", busyHandler().ServeHTTP)

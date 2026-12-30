@@ -20,7 +20,7 @@ func TestIntegration_AnOfficeSignsInAtTheSameMoment(t *testing.T) {
 	limits := middleware.NewRateLimits(middleware.RateLimitConfig{
 		Window: time.Minute, RegisterPerIP: 1000, LoginPerIP: 100, TokenPerIP: 30,
 		RegisterPerProject: 1000, LoginFailures: 5, FailureWindow: 15 * time.Minute,
-	})
+	}, standingClock())
 	fx, cleanup := setupIntegrationFixture(t, func(h *AuthHandler) *AuthHandler {
 		return h.WithRateLimits(limits).WithHasher(auth.NewHasher(1, auth.DefaultHashWait))
 	})
