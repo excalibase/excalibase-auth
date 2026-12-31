@@ -81,7 +81,7 @@ func grantProjectCORS(w http.ResponseWriter, r *http.Request, platform map[strin
 // allowlist gives origin, or "".
 func projectGrant(r *http.Request, origins OriginResolver, origin string) string {
 	projectID := chi.URLParam(r, "projectId")
-	if projectID == "" || origins == nil {
+	if projectID == "" || projectID == unresolvedKey || origins == nil {
 		return ""
 	}
 	listed, err := origins.Resolve(r.Context(), projectID)

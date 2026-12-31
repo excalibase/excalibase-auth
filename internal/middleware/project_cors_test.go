@@ -318,3 +318,24 @@ func TestExceptPathPrefixSkipsTheWrappedMiddlewareUnderThePrefix(t *testing.T) {
 		}
 	}
 }
+
+// An id that resolved to nothing is the project that is not there: its allowlist is never read.
+func TestAnUnresolvedIDNeverAsksForItsCORSList(t *testing.T) {
+	origins := &fakeOrigins{lists: map[string][]string{unresolvedKey: {appOrigin}}}
+	h, reached := projectRouter(t, []string{studioOrigin}, origins)
+
+	pre := send(h, http.MethodOptions, "/auth/default/"+unresolvedKey+"/token", appOrigin)
+	if pre.Code != http.StatusForbidden || pre.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("preflight: status %d Allow-Origin %q, want refused", pre.Code, pre.Header().Get("Access-Control-Allow-Origin"))
+	}
+	post := send(h, http.MethodPost, "/auth/default/"+unresolvedKey+"/token", appOrigin)
+	if post.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("a request got Allow-Origin %q, want none", post.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if !*reached {
+		t.Error("the request itself must still reach the route, which answers not found")
+	}
+	if len(origins.asked) != 0 {
+		t.Errorf("the list was asked for %v, want no asks", origins.asked)
+	}
+}

@@ -105,6 +105,10 @@ type Manager struct {
 	// evictions counts Evict and EvictAll calls: a read that began before one
 	// must not be cached after it (see evict.go).
 	evictions uint64
+
+	// misses holds when a project was last answered "not found", so the same
+	// unknown id is asked about once in missMemory (see rememberMiss).
+	misses map[string]time.Time
 }
 
 // defaultTenantSSLMode: tenant logins are client-certificate only (EXC-410),
@@ -114,6 +118,12 @@ const defaultTenantSSLMode = "verify-full"
 // maxCredentialAge bounds how long a vault record is trusted, so a renewed
 // certificate or CA reaches new connections within the hour, restart-free.
 const maxCredentialAge = time.Hour
+
+// missMemory is how long a project answered "not found" is not asked about again.
+const missMemory = 2 * time.Second
+
+// maxMisses bounds how many such projects are held at once.
+const maxMisses = 4096
 
 // SetClock replaces the clock the project-info cache ages by, so a test can
 // move a copy past its TTL without waiting.
@@ -140,6 +150,7 @@ func NewManager(provisioningURL string, tokens token.Source, ttl time.Duration) 
 		tokens:          tokens,
 		pools:           make(map[string]*poolEntry),
 		infos:           make(map[string]*infoEntry),
+		misses:          make(map[string]time.Time),
 		ttl:             ttl,
 		now:             time.Now,
 		httpClient:      &http.Client{Timeout: 10 * time.Second},
@@ -463,6 +474,10 @@ func (m *Manager) projectInfo(ctx context.Context, projectID string, maxAge time
 		m.mu.RUnlock()
 		return info, nil
 	}
+	if at, missed := m.misses[projectID]; missed && m.now().Sub(at) < min(missMemory, maxAge) {
+		m.mu.RUnlock()
+		return ProjectInfo{}, fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
+	}
 	seen := m.evictions
 	m.mu.RUnlock()
 
@@ -472,15 +487,41 @@ func (m *Manager) projectInfo(ctx context.Context, projectID string, maxAge time
 			log.Printf("WARN: provisioning is unavailable; serving the last good info of %s: %v", projectID, err)
 			return entry.info, nil
 		}
+		if errors.Is(err, ErrProjectNotFound) {
+			m.mu.Lock()
+			if m.evictions == seen {
+				m.rememberMiss(projectID)
+			}
+			m.mu.Unlock()
+		}
 		return ProjectInfo{}, err
 	}
 	m.mu.Lock()
 	// A copy read before an eviction answers this request, and is not kept.
 	if m.evictions == seen {
 		m.infos[projectID] = &infoEntry{info: info, createdAt: m.now()}
+		delete(m.misses, projectID)
 	}
 	m.mu.Unlock()
 	return info, nil
+}
+
+// rememberMiss notes that provisioning does not know the project. The caller
+// holds m.mu. At the bound, expired notes go first; with none to drop, the
+// project is simply asked about again next time.
+func (m *Manager) rememberMiss(projectID string) {
+	now := m.now()
+	if _, held := m.misses[projectID]; !held && len(m.misses) >= maxMisses {
+		for id, at := range m.misses {
+			if now.Sub(at) >= missMemory {
+				delete(m.misses, id)
+			}
+		}
+		if len(m.misses) >= maxMisses {
+			return
+		}
+	}
+	m.misses[projectID] = now
 }
 
 // getJSON GETs a provisioning URL with the service token and decodes a 200.

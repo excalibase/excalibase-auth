@@ -27,7 +27,14 @@ const (
 	requestTimeout = 5 * time.Second
 	// maxInfoBytes bounds the project info body read per fetch.
 	maxInfoBytes = 1 << 20
+	// missMemory is how long a project provisioning does not know is not asked
+	// about again (never longer than the list's own ttl); maxMisses bounds them.
+	missMemory = 2 * time.Second
+	maxMisses  = 4096
 )
+
+// errMissing marks a plain 404: provisioning does not know the project.
+var errMissing = errors.New("project not found")
 
 // ProvisioningProvider reads corsAllowedOrigins from provisioning's
 // GET {base}/projects/{projectId}/info and caches it per project for ttl.
@@ -41,6 +48,8 @@ type ProvisioningProvider struct {
 
 	mu    sync.RWMutex
 	cache map[string]cachedOrigins
+	// missed holds when each unknown project was last answered 404.
+	missed map[string]time.Time
 	// evictions counts Evict and EvictAll calls: a fetch that began before one
 	// answers its own request and is not cached after it.
 	evictions uint64
@@ -65,6 +74,7 @@ func NewProvisioningProvider(baseURL string, tokens token.Source, ttl time.Durat
 		client:  &http.Client{Timeout: requestTimeout},
 		now:     time.Now,
 		cache:   make(map[string]cachedOrigins),
+		missed:  make(map[string]time.Time),
 	}
 }
 
@@ -74,7 +84,11 @@ func (p *ProvisioningProvider) Resolve(ctx context.Context, projectID string) ([
 	p.mu.RLock()
 	cached, ok := p.cache[projectID]
 	seen := p.evictions
+	at, missed := p.missed[projectID]
 	p.mu.RUnlock()
+	if missed && now.Sub(at) < min(missMemory, p.ttl) {
+		return []string{}, nil
+	}
 	if ok && now.Sub(cached.fetchedAt) < p.ttl {
 		return clone(cached.origins), nil
 	}
@@ -84,14 +98,40 @@ func (p *ProvisioningProvider) Resolve(ctx context.Context, projectID string) ([
 		if ok {
 			return clone(cached.origins), nil
 		}
+		if errors.Is(err, errMissing) {
+			p.rememberMiss(projectID, now, seen)
+		}
 		return nil, err
 	}
 	p.mu.Lock()
 	if p.evictions == seen {
 		p.cache[projectID] = cachedOrigins{origins: fresh, fetchedAt: now}
+		delete(p.missed, projectID)
 	}
 	p.mu.Unlock()
 	return clone(fresh), nil
+}
+
+// rememberMiss notes an unknown project, unless an eviction came in since the
+// read began. At the bound, expired notes go first; with none to drop, the
+// project is asked about again next time.
+func (p *ProvisioningProvider) rememberMiss(projectID string, now time.Time, seen uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.evictions != seen {
+		return
+	}
+	if _, held := p.missed[projectID]; !held && len(p.missed) >= maxMisses {
+		for id, at := range p.missed {
+			if now.Sub(at) >= missMemory {
+				delete(p.missed, id)
+			}
+		}
+		if len(p.missed) >= maxMisses {
+			return
+		}
+	}
+	p.missed[projectID] = now
 }
 
 // Evict drops a project's cached list, so the next read asks provisioning and,
@@ -100,6 +140,7 @@ func (p *ProvisioningProvider) Evict(projectID string) {
 	p.mu.Lock()
 	p.evictions++
 	delete(p.cache, projectID)
+	delete(p.missed, projectID)
 	p.mu.Unlock()
 }
 
@@ -108,6 +149,7 @@ func (p *ProvisioningProvider) EvictAll() {
 	p.mu.Lock()
 	p.evictions++
 	p.cache = make(map[string]cachedOrigins)
+	p.missed = make(map[string]time.Time)
 	p.mu.Unlock()
 }
 
@@ -132,6 +174,9 @@ func (p *ProvisioningProvider) fetch(ctx context.Context, projectID string) ([]s
 	// The marked 404 of a project that is down still carries its allowlist, so
 	// a browser app can read "unavailable"; one without it grants nothing.
 	_, down := projectstate.From(resp)
+	if !down && resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w: provisioning returned 404", ErrUnavailable, errMissing)
+	}
 	if !down && resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: provisioning returned %d", ErrUnavailable, resp.StatusCode)
 	}
