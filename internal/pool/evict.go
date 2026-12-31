@@ -3,6 +3,7 @@ package pool
 import (
 	"errors"
 	"log"
+	"time"
 )
 
 // maxEvictedReads bounds how often a store is read again because the project
@@ -27,6 +28,7 @@ func (m *Manager) Evict(projectID string) {
 	old, held := m.pools[projectID]
 	delete(m.pools, projectID)
 	delete(m.infos, projectID)
+	delete(m.misses, projectID)
 	m.mu.Unlock()
 	if held && old.store != nil {
 		// Close waits for borrowed connections, so it must not hold up the caller.
@@ -42,6 +44,7 @@ func (m *Manager) EvictAll() {
 	held := m.pools
 	m.pools = make(map[string]*poolEntry)
 	m.infos = make(map[string]*infoEntry)
+	m.misses = make(map[string]time.Time)
 	m.mu.Unlock()
 	for _, entry := range held {
 		if entry.store != nil {
