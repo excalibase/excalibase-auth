@@ -22,12 +22,10 @@ import (
 	"github.com/excalibase/auth/internal/email"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const (
@@ -115,23 +113,8 @@ func setupVerifyFixtureWithSite(t *testing.T, requireVerification bool, projectS
 	t.Helper()
 	ctx := context.Background()
 
-	pgContainer, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("testdb"),
-		postgres.WithUsername("testuser"),
-		postgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second),
-		),
-	)
-	if err != nil {
-		t.Fatalf("start postgres: %v", err)
-	}
-
-	host, _ := pgContainer.Host(ctx)
-	port, _ := pgContainer.MappedPort(ctx, "5432/tcp")
-	connStr := fmt.Sprintf("host=%s port=%s user=testuser password=testpass dbname=testdb sslmode=disable",
-		host, port.Port())
+	database := testpg.New(t)
+	connStr := database.DSN()
 
 	provisioning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -145,10 +128,7 @@ func setupVerifyFixtureWithSite(t *testing.T, requireVerification bool, projectS
 			})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{
-			"host": host, "port": port.Port(),
-			"database": "testdb", "username": "testuser", "password": "testpass",
-		})
+		json.NewEncoder(w).Encode(database.Record())
 	}))
 
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -184,7 +164,6 @@ func setupVerifyFixtureWithSite(t *testing.T, requireVerification bool, projectS
 		db.Close()
 		srv.Close()
 		provisioning.Close()
-		pgContainer.Terminate(ctx)
 	}
 	return &verifyFixture{srv: srv, sender: sender, db: db, hashes: hashes, handler: h}, cleanup
 }

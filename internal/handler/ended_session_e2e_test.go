@@ -21,6 +21,7 @@ import (
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/testmysql"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -97,7 +98,7 @@ func sessionsDatabase(t *testing.T, engine string) (any, string) {
 		return testmysql.Start(t).ProvisionAuth(t, "auth-admin-pw"), ""
 	}
 	record := startProjectPostgres(t)
-	return record, "host=" + record["host"] + " port=" + record["port"] + " user=testuser password=testpass dbname=testdb sslmode=disable"
+	return record, testpg.DB{Host: record["host"], Port: record["port"], Name: record["database"]}.DSN()
 }
 
 // signIn is one device: its access and refresh token.

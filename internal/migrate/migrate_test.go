@@ -4,52 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"testing"
-	"time"
 
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-func setupTestDB(t *testing.T) (string, func()) {
+func setupTestDB(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
 
-	ctx := context.Background()
-	pgContainer, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("testdb"),
-		postgres.WithUsername("testuser"),
-		postgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(30*time.Second),
-		),
-	)
-	if err != nil {
-		t.Fatalf("start postgres container: %v", err)
-	}
-
-	host, err := pgContainer.Host(ctx)
-	if err != nil {
-		t.Fatalf("get host: %v", err)
-	}
-	port, err := pgContainer.MappedPort(ctx, "5432")
-	if err != nil {
-		t.Fatalf("get port: %v", err)
-	}
-
-	connStr := fmt.Sprintf("host=%s port=%s user=testuser password=testpass dbname=testdb sslmode=disable",
-		host, port.Port())
-
-	cleanup := func() {
-		pgContainer.Terminate(ctx)
-	}
-	return connStr, cleanup
+	return testpg.New(t).DSN()
 }
 
 // poolFor opens the kind of pool the manager hands the migrator.
@@ -88,8 +55,7 @@ func tableExists(t *testing.T, connStr, schema, table string) bool {
 }
 
 func TestMigrate_Up(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 
 	err := Run(context.Background(), poolFor(t, connStr))
 	if err != nil {
@@ -112,8 +78,7 @@ func TestMigrate_Up(t *testing.T) {
 
 // An account's allowed roles default to NULL, which reads as [role].
 func TestMigrate_UsersHoldRoleNamesAndAllowedRoles(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	db := poolFor(t, connStr)
 	if err := Run(context.Background(), db); err != nil {
 		t.Fatalf("Run() error: %v", err)
@@ -140,8 +105,7 @@ func TestMigrate_UsersHoldRoleNamesAndAllowedRoles(t *testing.T) {
 }
 
 func TestMigrate_Up_Idempotent(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("first Run() error: %v", err)
@@ -156,8 +120,7 @@ func TestMigrate_Up_Idempotent(t *testing.T) {
 }
 
 func TestMigrate_Down(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run() error: %v", err)
@@ -179,8 +142,7 @@ func TestMigrate_Down(t *testing.T) {
 }
 
 func TestMigrate_UpDown_Roundtrip(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("first Up error: %v", err)
@@ -201,8 +163,7 @@ func TestMigrate_UpDown_Roundtrip(t *testing.T) {
 }
 
 func TestMigrate_RefreshTokensHashedInPlace(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	ctx := context.Background()
 
 	if err := ensureAuthSchema(ctx, poolFor(t, connStr)); err != nil {
@@ -246,8 +207,7 @@ func TestMigrate_RefreshTokensHashedInPlace(t *testing.T) {
 }
 
 func TestMigrate_OnlyARedeemedLinkCountsAsProofOfAddress(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	ctx := context.Background()
 	if err := ensureAuthSchema(ctx, poolFor(t, connStr)); err != nil {
 		t.Fatalf("ensure schema: %v", err)
@@ -285,8 +245,7 @@ func TestMigrate_OnlyARedeemedLinkCountsAsProofOfAddress(t *testing.T) {
 }
 
 func TestMigrate_EmailSignInTablesComeAndGo(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	ctx := context.Background()
 	if err := Run(ctx, poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -330,8 +289,7 @@ func columnExists(t *testing.T, connStr, table, column string) bool {
 }
 
 func TestMigrate_IdentityLinkingColumnsComeAndGo(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -365,8 +323,7 @@ func TestMigrate_IdentityLinkingColumnsComeAndGo(t *testing.T) {
 }
 
 func TestMigrate_AccountSelfServiceColumnsComeAndGo(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -397,8 +354,7 @@ func TestMigrate_AccountSelfServiceColumnsComeAndGo(t *testing.T) {
 }
 
 func TestMigrate_GuestAccountColumnsComeAndGo(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -429,8 +385,7 @@ func TestMigrate_GuestAccountColumnsComeAndGo(t *testing.T) {
 }
 
 func TestMigrate_MFATablesAndSessionLevelComeAndGo(t *testing.T) {
-	connStr, cleanup := setupTestDB(t)
-	defer cleanup()
+	connStr := setupTestDB(t)
 	if err := Run(context.Background(), poolFor(t, connStr)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}

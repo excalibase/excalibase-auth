@@ -103,12 +103,9 @@ func TestCall_ANoContentAnswerIsAcceptedWhenNothingIsExpected(t *testing.T) {
 
 func TestCall_ASlowHookTimesOut(t *testing.T) {
 	release := make(chan struct{})
-	srv := receiver(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	})
+	// The hook never answers. Returning when the client hangs up would send an
+	// empty 200, which a slow client can still read as a success.
+	srv := receiver(t, func(http.ResponseWriter, *http.Request, []byte) { <-release })
 	defer close(release)
 	client := testClient(srv)
 	client.timeout = 100 * time.Millisecond

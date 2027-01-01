@@ -15,6 +15,7 @@ import (
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -230,7 +231,7 @@ func anotherReplica(t *testing.T, fx *integrationFixture) *httptest.Server {
 	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"host": config.ConnConfig.Host, "port": strconv.Itoa(int(config.ConnConfig.Port)),
-			"database": "testdb", "username": "testuser", "password": "testpass",
+			"database": config.ConnConfig.Database, "username": testpg.User, "password": testpg.Password,
 		})
 	}))
 	t.Cleanup(vault.Close)

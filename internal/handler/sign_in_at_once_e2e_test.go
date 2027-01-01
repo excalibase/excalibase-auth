@@ -11,10 +11,9 @@ import (
 	"github.com/excalibase/auth/internal/auth"
 	"github.com/excalibase/auth/internal/middleware"
 	"github.com/excalibase/auth/internal/ratelimit"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
 const (
@@ -44,16 +43,7 @@ type copies struct {
 func sharedStore(t *testing.T) func() *middleware.RateLimits {
 	t.Helper()
 	ctx := context.Background()
-	container, err := postgres.Run(ctx, "postgres:16-alpine", postgres.WithDatabase("limits"),
-		postgres.WithUsername("limits"), postgres.WithPassword("limits"), postgres.BasicWaitStrategies())
-	testcontainers.CleanupContainer(t, container)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
+	dsn := testpg.New(t).DSN()
 	open := func() *pgxpool.Pool {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {

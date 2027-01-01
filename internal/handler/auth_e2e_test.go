@@ -20,12 +20,10 @@ import (
 	"github.com/excalibase/auth/internal/migrate"
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/service"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 type integrationFixture struct {
@@ -34,7 +32,8 @@ type integrationFixture struct {
 	// signingKey and jwtSvc let a test sign what the control plane signs.
 	signingKey *ecdsa.PrivateKey
 	jwtSvc     *auth.JWTService
-	// stopDB takes the project database down, as an outage does.
+	// stopDB takes the database server down, as an outage does. Only a fixture
+	// on a server of its own has it.
 	stopDB func()
 }
 
@@ -48,36 +47,36 @@ type handlerOption func(*AuthHandler) *AuthHandler
 
 func setupIntegrationFixture(t *testing.T, opts ...handlerOption) (*integrationFixture, func()) {
 	t.Helper()
-	ctx := context.Background()
+	return setupFixtureOn(t, fixtureOptions{database: sharedServer, handler: opts})
+}
 
-	// 1. Start real PostgreSQL via testcontainer
-	pgContainer, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("testdb"),
-		postgres.WithUsername("testuser"),
-		postgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(30*time.Second),
-		),
-	)
-	if err != nil {
-		t.Fatalf("start postgres: %v", err)
-	}
+// setupOutageFixture is a fixture whose database server the test may stop.
+func setupOutageFixture(t *testing.T) (*integrationFixture, func()) {
+	t.Helper()
+	return setupFixtureOn(t, fixtureOptions{database: testpg.Dedicated})
+}
 
-	host, _ := pgContainer.Host(ctx)
-	port, _ := pgContainer.MappedPort(ctx, "5432/tcp")
-	connStr := fmt.Sprintf(
-		"host=%s port=%s user=testuser password=testpass dbname=testdb sslmode=disable",
-		host, port.Port(),
-	)
+func sharedServer(t testing.TB) (testpg.DB, func()) {
+	t.Helper()
+	return testpg.New(t), nil
+}
+
+type fixtureOptions struct {
+	database func(testing.TB) (testpg.DB, func())
+	handler  []handlerOption
+}
+
+func setupFixtureOn(t *testing.T, options fixtureOptions) (*integrationFixture, func()) {
+	t.Helper()
+
+	// 1. A database of this test's own
+	database, stopServer := options.database(t)
+	connStr := database.DSN()
 
 	// 2. Mock provisioning vault server
 	vaultServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
-			"host": host, "port": port.Port(),
-			"database": "testdb", "username": "testuser", "password": "testpass",
-		})
+		json.NewEncoder(w).Encode(database.Record())
 	}))
 
 	// 3. Generate test EC key
@@ -95,7 +94,7 @@ func setupIntegrationFixture(t *testing.T, opts ...handlerOption) (*integrationF
 
 	// 5. Auth handler + router
 	authHandler := NewAuthHandler(poolMgr, jwtSvc, 604800)
-	for _, opt := range opts {
+	for _, opt := range options.handler {
 		authHandler = opt(authHandler)
 	}
 	r := chi.NewRouter()
@@ -105,14 +104,9 @@ func setupIntegrationFixture(t *testing.T, opts ...handlerOption) (*integrationF
 	cleanup := func() {
 		srv.Close()
 		vaultServer.Close()
-		pgContainer.Terminate(ctx)
 	}
 	return &integrationFixture{srv: srv, connStr: connStr, signingKey: priv, jwtSvc: jwtSvc,
-		stopDB: func() {
-			if err := pgContainer.Stop(ctx, nil); err != nil {
-				t.Fatalf("stop postgres: %v", err)
-			}
-		}}, cleanup
+		stopDB: stopServer}, cleanup
 }
 
 func postJSON(srv *httptest.Server, path string, body interface{}) *http.Response {
