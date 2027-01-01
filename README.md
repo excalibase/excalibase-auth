@@ -1,7 +1,7 @@
 # Excalibase Auth
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8.svg)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)](https://go.dev/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-blue.svg)](https://www.postgresql.org/)
 
 ## Overview
@@ -44,7 +44,7 @@ All endpoints are scoped under `/auth/{orgSlug}/{projectName}/`:
 | `POST` | `/auth/{orgSlug}/{projectName}/register` | Register a new user |
 | `POST` | `/auth/{orgSlug}/{projectName}/login` | Authenticate and receive tokens |
 | `POST` | `/auth/{orgSlug}/{projectName}/guest` | Start a session for a new guest account, with no address (optional Turnstile token) |
-| `GET`/`POST` | `/auth/{orgSlug}/{projectName}/factors` | List, or enrol, the signed-in user's TOTP factors (flag `authmfa`) |
+| `GET`/`POST` | `/auth/{orgSlug}/{projectName}/factors` | List, or enrol, the signed-in user's TOTP factors (when the project switched MFA on) |
 | `POST` | `/auth/{orgSlug}/{projectName}/factors/{factorId}/challenge`, `/verify` | Open a challenge, then answer it with a code: the session moves to `aal2` |
 | `POST` | `/auth/{orgSlug}/{projectName}/factors/recovery`, `/recovery-codes` | Spend a recovery code for `aal2`; replace the set (needs `aal2`) |
 | `DELETE` | `/auth/{orgSlug}/{projectName}/factors/{factorId}` | Remove a factor (needs `aal2` once one is verified) |
@@ -148,7 +148,7 @@ curl -X POST http://localhost:24000/auth/my-org/my-project/logout \
 
 ### Google and GitHub sign-in
 
-On only for a project whose control plane lists the provider in `/info` (flag `authoauth`, the project's own client id, its client secret in the vault at `projects/{id}/auth/providers/{provider}`). Otherwise `/authorize` answers `404 method_not_enabled`, and `503` when the settings cannot be read.
+On only for a project whose control plane lists the provider in `/info` (the project's own client id, its client secret in the vault at `projects/{id}/auth/providers/{provider}`). Otherwise `/authorize` answers `404 method_not_enabled`, and `503` when the settings cannot be read.
 
 1. The app sends the browser to `/authorize?provider=github&redirect_to=<url>&code_challenge=<S256 of its verifier>&code_challenge_method=S256`. `redirect_to` must equal the site URL or one of the project's redirect URLs (scheme, host, port and path; the query may differ).
 2. After the provider, the browser lands on `redirect_to?code=…`, or `redirect_to?error=<code>` (`access_denied`, `email_not_verified`, `signup_disabled`, `account_disabled`, `invalid_email`, `method_not_enabled`, `temporarily_unavailable`, `server_error`).
@@ -158,7 +158,7 @@ Only a provider-verified address is accepted. It joins an account with the same 
 
 ### Sign-in by emailed link or code
 
-On only for a project whose control plane sends `emailOtpEnabled: true` on `/info` (flag `authotp`, then the project's own switch). Otherwise both routes answer `404 method_not_enabled`, and `503` when the settings cannot be read.
+On only for a project whose control plane sends `emailOtpEnabled: true` on `/info` (the project's own switch). Otherwise both routes answer `404 method_not_enabled`, and `503` when the settings cannot be read.
 
 1. The app keeps a PKCE verifier and asks: `POST /otp {"email":"…","type":"magiclink"|"email","create_user":true,"redirect_to":"<url>","code_challenge":"<S256>","code_challenge_method":"S256"}`. A link goes to `redirect_to` (default: the site URL), which must be on the redirect allow-list; a code needs none.
 2. The answer is the same `200` for every address. Mail goes only to an address with an enabled account, or to a new one when `create_user` is true and sign-ups are open. An address may ask once a minute and five times an hour, and a client 50 times a day (`429 rate_limited`; an IPv6 client counts by its /64, and the client is the one `TRUSTED_PROXY_CIDRS` lets through, so an app that calls `/otp` from its own server shares one budget for all its users). A project mails at most 500 a day; past that the answer is still `200` and nothing is sent. These budgets are counted in the project's own database.
@@ -168,7 +168,7 @@ A mail scanner that fetches the link spends nothing: only the POST does. The cod
 
 ### Linking identities
 
-A signed-in user adds Google, GitHub or another address to the one account, and removes them. The routes take the user's own access token and answer `404 method_not_enabled` when the project has neither providers nor email sign-in (flags `authoauth`, `authotp`), `503` when the settings cannot be read. Linking and unlinking need a sign-in in the last 5 minutes: the access token carries `auth_time`, which a refresh keeps, so an old session gets `403 reauthentication_required` and the app signs the user in again first. The account's own address must be proven (`403 email_not_verified`).
+A signed-in user adds Google, GitHub or another address to the one account, and removes them. The routes take the user's own access token and answer `404 method_not_enabled` when the project has neither providers nor email sign-in, `503` when the settings cannot be read. Linking and unlinking need a sign-in in the last 5 minutes: the access token carries `auth_time`, which a refresh keeps, so an old session gets `403 reauthentication_required` and the app signs the user in again first. The account's own address must be proven (`403 email_not_verified`).
 
 - Google or GitHub: `POST /user/identities/authorize {"provider","redirect_to","code_challenge","code_challenge_method":"S256"}` returns `{"linkTicket","expiresIn":120}`. The browser goes to `/authorize?link_ticket=…` and through the provider as for a sign-in, landing on `redirect_to?code=…`. The link is written only when the app redeems that code with its verifier (`grant_type=pkce`), which returns a session; a code that leaks without the verifier links nothing.
 - Another address (ASCII only): `POST /user/identities/email` takes the `/otp` body and mails a link or code under the `/otp` budgets plus 10 address links per account a day, in the relay's `link_magic_link`/`link_email_otp` templates, which say the address is being added to an account. Spending it at `/verify` with the verifier links the address. A linked address then reaches the account by email and by a provider sign-in with that address; if another verified account also answers to it, neither is reached.
@@ -181,7 +181,7 @@ A link also mails the account's own proven address the relay's `identity_linked`
 
 ### The signed-in account
 
-Answering only while the control plane's `authuser` flag is on (`userApiEnabled` on `/info`; `404 method_not_enabled` otherwise, `503` when unreadable):
+Answering only while the control plane sends `userApiEnabled` on `/info` (`404 method_not_enabled` otherwise, `503` when unreadable):
 
 - `GET /user` returns `{id, email, fullName, emailVerified, hasPassword, userMetadata, appMetadata, createdAt}`.
 - `PATCH /user {fullName?, data?, password?, currentPassword?, email?, emailRedirectTo?}`. `data` merges into `user_metadata` by top-level key, `null` removing one; each metadata object is at most 16 KB as compact JSON and 8 levels deep (`400 invalid_metadata` / `metadata_too_large`). A body naming any other field, `appMetadata` included, is `400 invalid_request`: only the project writes app metadata.
@@ -194,17 +194,17 @@ Metadata never goes into the access token: the engine turns every claim into a p
 
 ### Guest accounts
 
-`POST /guest {"captchaToken"?}` makes an account with no address and no password, role `guest` (`allowed_roles: ["guest"]`), and answers a session whose `user` carries `isGuest: true`. It answers only while the control plane's `authguest` flag is on and the project switched guests on (`guestSignInEnabled` on `/info`; `404 method_not_enabled` otherwise, `503` when the settings cannot be read, `403 signup_disabled` while the project takes no new accounts). The `guest` role has no grants: until the project gives it permissions, a guest reaches nothing (ADR 0036). `anon` stays the role of the publishable key, which has no account.
+`POST /guest {"captchaToken"?}` makes an account with no address and no password, role `guest` (`allowed_roles: ["guest"]`), and answers a session whose `user` carries `isGuest: true`. It answers only while the control plane sends `guestSignInEnabled` on `/info`, and the project switched guests on (`404 method_not_enabled` otherwise, `503` when the settings cannot be read, `403 signup_disabled` while the project takes no new accounts). The `guest` role has no grants: until the project gives it permissions, a guest reaches nothing (ADR 0036). `anon` stays the role of the publishable key, which has no account.
 
 - Abuse limits, counted in the project's database: 30 sign-ups an hour per client (an IPv4 address or an IPv6 /64) and 1000 a day per project (`429 rate_limited`), plus the per-IP `/register` budget; guests leave `/register`'s per-project budget to real sign-ups.
 - With `guestCaptchaEnabled` the request needs a Cloudflare Turnstile token, checked with the project's secret from the vault (`projects/{id}/auth/captcha`): `400 captcha_required` / `captcha_failed`, `503 captcha_unavailable` when the secret or Turnstile cannot be reached.
-- A guest's session refreshes while the flag is on, whatever the project's switch (the switch only stops new guests); with the flag off a refresh answers `403 method_not_enabled`. Email verification never applies to a guest.
-- A guest becomes a full account, keeping its id, by proving an address (`PATCH /user {email}` then `/user/email/confirm`, flag `authuser`) or by linking Google, GitHub or an address (`/user/identities/*`). It takes the address, proven, and the role `guest` becomes `user`; a role the project gave it stays. An address another proven account holds is refused (`409`). A guest has nothing to sign in again with, so for these routes a token issued in the last 5 minutes stands for a recent sign-in: the app refreshes first. A guest's address changes are also capped at 5 a day per client and half the project's 200 a day, so free guests cannot spend the mail full accounts need; an address another account linked is refused to a guest's provider link (`409`); a password before an address is `400 email_required`.
-- Guests that neither signed in nor refreshed for `GUEST_INACTIVE_DAYS` (30) are deleted once a day, per project, only while the flag is on; one an app table references is kept.
+- A guest's session refreshes while the control plane sends `guestSignInEnabled`, whatever the project's switch (the switch only stops new guests); without it a refresh answers `403 method_not_enabled`. Email verification never applies to a guest.
+- A guest becomes a full account, keeping its id, by proving an address (`PATCH /user {email}` then `/user/email/confirm`) or by linking Google, GitHub or an address (`/user/identities/*`). It takes the address, proven, and the role `guest` becomes `user`; a role the project gave it stays. An address another proven account holds is refused (`409`). A guest has nothing to sign in again with, so for these routes a token issued in the last 5 minutes stands for a recent sign-in: the app refreshes first. A guest's address changes are also capped at 5 a day per client and half the project's 200 a day, so free guests cannot spend the mail full accounts need; an address another account linked is refused to a guest's provider link (`409`); a password before an address is `400 email_required`.
+- Guests that neither signed in nor refreshed for `GUEST_INACTIVE_DAYS` (30) are deleted once a day, per project, only while the control plane sends `guestSignInEnabled`; one an app table references is kept.
 
 ### Auth hooks
 
-While the control plane's `authhooks` flag is on and the project switched a hook on, `/info` carries `authHooks` with the hook's HTTPS URL, and auth calls it with a POST signed in the [Standard Webhooks](https://www.standardwebhooks.com/) format (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64 HMAC-SHA256 of id.timestamp.body>`) with the project's secret from the vault (`projects/{id}/auth/hooks`). A hook endpoint should refuse a timestamp more than 5 minutes off and an id it has seen.
+When the project switched a hook on, `/info` carries `authHooks` with the hook's HTTPS URL, and auth calls it with a POST signed in the [Standard Webhooks](https://www.standardwebhooks.com/) format (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64 HMAC-SHA256 of id.timestamp.body>`) with the project's secret from the vault (`projects/{id}/auth/hooks`). A hook endpoint should refuse a timestamp more than 5 minutes off and an id it has seen.
 
 - `custom_access_token` `{type, projectId, userId, claims}` → `{claims}`, on every end-user access token (refresh included, before the refresh token rotates; never for api keys). New claims may be added: lower-case names (`^[a-z][a-z0-9_]{0,62}$`, not a claim auth sets), strings up to 1 KB, numbers, booleans or flat lists of up to 32 of those, at most 32 claims and 4 KB. `role` may change to one of the account's `allowed_roles`, never `service`/`anon`. Every other claim auth set must come back unchanged or not at all.
 - `before_user_created` `{type, projectId, method, provider?, user:{email, isGuest}}` → `{decision: "allow"|"deny"}`. `/register` asks on every attempt, before looking the address up, so a deny reads the same for a taken address; provider, email-code/link and guest sign-in ask only when they would make an account. A deny is `403 signup_denied` (a provider callback lands with `error=signup_denied`).
@@ -213,7 +213,7 @@ While the control plane's `authhooks` flag is on and the project switched a hook
 
 ### Multi-factor authentication (TOTP)
 
-The `/factors` routes answer only while the control plane's `authmfa` flag is on and the project switched MFA on (`mfaEnabled` on `/info`; `404 method_not_enabled` otherwise, `503` when the settings cannot be read). They take the signed-in user's access token; a guest is refused (`403 email_required`).
+The `/factors` routes answer only while the project switched MFA on (`mfaEnabled` on `/info`; `404 method_not_enabled` otherwise, `503` when the settings cannot be read). They take the signed-in user's access token; a guest is refused (`403 email_required`).
 
 - `POST /factors {"factorType":"totp","friendlyName"?,"issuer"?}` answers `201` with the factor (`status: unverified`) and, once, its `totp.secret` (base32) and `totp.uri` (`otpauth://`, for a QR code). At most 10 factors; an unverified one is dropped after a day.
 - `POST /factors/{id}/challenge` opens a challenge for 5 minutes; `POST /factors/{id}/verify {"challengeId","code","refreshToken"}` checks the six-digit code (one 30-second step of skew either way) and spends the presented refresh token into an `aal2` successor in the same session. When the account has no unspent recovery code (its first verified factor, a set whose answer was lost, or the last code spent) the answer carries 10 new `recoveryCodes`, shown once; if they could not be stored it carries `"recoveryCodesMissing": true` instead, and the next step-up (or `POST /factors/recovery-codes`) hands them out. A step is never accepted twice (`last_used_step`). Wrong codes: `400 invalid_code`; after 5 within 5 minutes per factor the session answers `429 too_many_attempts` even to the right code (audited as `mfa_too_many_attempts`), counted in the project's database so every replica shares the budget.
@@ -227,7 +227,7 @@ The `/factors` routes answer only while the control plane's `authmfa` flag is on
 
 ### End-user roles
 
-Two callers may use `/users`, both for the project in the path only (`/users/{userId}` also needs `authuser`):
+Two callers may use `/users`, both for the project in the path only (`/users/{userId}` also needs `userApiEnabled` on `/info`):
 
 - the control plane's **user-admin token**: `token_use: "user_admin"`, `aud: ["excalibase-auth:<projectId>"]`,
   `exp - iat` at most 60 s, and a non-empty `actor` claim naming the Studio platform user;
@@ -332,6 +332,8 @@ All configuration is via environment variables:
 | `REQUEST_METRICS_MAX_PROJECTS` | `1000` | Projects recorded per process; only projects whose vault record resolved are counted |
 | `AUTH_HOOKS_DENY_CIDRS` | — | Comma-separated ranges auth hooks may never reach, on top of every internal range (the platform's own public addresses) |
 | `AUTH_HOOKS_CA_FILE` | — | PEM bundle of extra roots hook servers may be verified against |
+| `AUTH_SITE_URL` | — | Base URL used for the links in verification and reset emails when the project does not give its own |
+| `AUTH_AUD_PREFIX` | `excalibase:` | Prefix of the token `aud` claim, followed by the project |
 | `GUEST_INACTIVE_DAYS` | `30` | Days a guest account may go without signing in or refreshing before the daily sweep deletes it (1 to 3650) |
 | `TENANT_DB_SSLMODE` | `verify-full` | `disable` (docker AIO only: password login, no TLS) or a TLS mode. `require`, `verify-ca` and `verify-full` all mean verify-full with the client certificate from the vault record (`sslcert`/`sslkey`/`sslrootcert`); a record without them is refused. `prefer`/`allow` and anything else fail startup |
 
@@ -416,7 +418,7 @@ excalibase-auth/
 
 ### Database Schema
 
-Each project gets an `auth` schema with two tables, managed by golang-migrate:
+Each project gets an `auth` schema, managed by golang-migrate. The main tables are below; later migrations add tables for identities, one-time codes, second factors and guest sign-ups:
 
 ```sql
 -- auth.users
@@ -517,7 +519,7 @@ may act as and always contains `role`.
 | publishable api key | `anon` / `["anon"]` | `public` | absent | `apikey:<id>` |
 | secret api key | `service` / `["service"]` | `service` | absent | `apikey:<id>` |
 
-`email` is the account's address, absent when it has none. `sub` is always the account id, which an address change does not move, and `userId` equals it. While the control plane sends `stableSubject` (flag `authguest`), `is_guest` says whether the account is a guest; with it off `is_guest` is absent. `stableSubject` no longer changes `sub`.
+`email` is the account's address, absent when it has none. `sub` is always the account id, which an address change does not move, and `userId` equals it. While the control plane sends `stableSubject`, `is_guest` says whether the account is a guest; without it `is_guest` is absent. `stableSubject` no longer changes `sub`.
 
 An account's roles are read from `users.role` and `users.allowed_roles` at every login and refresh.
 Every name must match `^[a-z][a-z0-9_]{0,62}$` and must not be reserved: `anon`, `service`, the platform
@@ -589,6 +591,8 @@ helm install excalibase-auth ./helm/excalibase-auth \
   --set provisioning.existingSecret=auth-secrets
 ```
 
+With rate limiting on, more than one replica needs a shared rate-limit store (`rateLimit.sharedStore.existingSecret`, or `RATE_LIMIT_DATABASE_URL` through `extraEnv`); the chart refuses to install without one. See [docs/rate-limit-keys.md](docs/rate-limit-keys.md).
+
 See [helm/excalibase-auth/values.yaml](helm/excalibase-auth/values.yaml) for all configurable values.
 
 ## Database Roles
@@ -604,7 +608,7 @@ The provisioning service creates two roles per project:
 
 | Service | Description |
 |---------|-------------|
-| [excalibase-provisioning](https://github.com/excalibase/excalibase-provisioning) | Project provisioning, vault, database creation |
+| [excalibase](https://github.com/excalibase/excalibase) (the platform: provisioning, vault, Studio) | Project provisioning, vault, database creation |
 | [excalibase-graphql](https://github.com/excalibase/excalibase-graphql) | Auto-generated GraphQL API with RLS |
 
 ## License
