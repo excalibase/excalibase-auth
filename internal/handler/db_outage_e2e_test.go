@@ -10,7 +10,7 @@ const outageProject = "/auth/test-org/test-project"
 // A project database that is down must read as "come back later", never as
 // wrong credentials (401) and never as a bare 500.
 func TestIntegration_ADatabaseOutageIsA503WithRetryAfter(t *testing.T) {
-	fx, cleanup := setupIntegrationFixture(t)
+	fx, cleanup := setupOutageFixture(t)
 	defer cleanup()
 	srv := fx.srv
 

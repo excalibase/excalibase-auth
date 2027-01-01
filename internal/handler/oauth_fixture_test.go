@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -27,13 +26,11 @@ import (
 	"github.com/excalibase/auth/internal/pool"
 	"github.com/excalibase/auth/internal/testmysql"
 	"github.com/excalibase/auth/internal/testutil/idpfake"
+	"github.com/excalibase/auth/internal/testutil/testpg"
 	"github.com/excalibase/auth/internal/token"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const (
@@ -221,31 +218,20 @@ func newOAuthFixture(t *testing.T, record any, configure func(*pool.Manager), tu
 	return &oauthFixture{integrationFixture: &integrationFixture{srv: srv, signingKey: priv, jwtSvc: jwtSvc}, idp: idp, settings: settings, handler: h, newManager: newManager}
 }
 
-// startProjectPostgres starts a project's Postgres and answers its vault record.
+// startProjectPostgres gives a project a database of its own and answers its
+// vault record.
 func startProjectPostgres(t *testing.T) map[string]string {
 	t.Helper()
-	ctx := context.Background()
-	container, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("testdb"), postgres.WithUsername("testuser"), postgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").
-			WithOccurrence(2).WithStartupTimeout(30*time.Second)))
-	if err != nil {
-		t.Fatalf("start postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
-	host, _ := container.Host(ctx)
-	port, _ := container.MappedPort(ctx, "5432/tcp")
-	record := map[string]string{"host": host, "port": port.Port(), "database": "testdb", "username": "testuser", "password": "testpass"}
-	return record
+	return testpg.New(t).Record()
 }
 
 func newPostgresOAuthFixture(t *testing.T, tune ...func(*AuthHandler)) *oauthFixture {
 	t.Helper()
 	ctx := context.Background()
 	record := startProjectPostgres(t)
-	host, port := record["host"], record["port"]
+	database := testpg.DB{Host: record["host"], Port: record["port"], Name: record["database"]}
 	fx := newOAuthFixture(t, record, func(mgr *pool.Manager) { mgr.SetMigrator(migrate.Run) }, tune...)
-	direct, err := pgxpool.New(ctx, fmt.Sprintf("postgres://testuser:testpass@%s:%s/testdb?sslmode=disable", host, port))
+	direct, err := pgxpool.New(ctx, database.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}

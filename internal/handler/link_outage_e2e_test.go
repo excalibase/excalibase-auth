@@ -14,20 +14,22 @@ func (f *verifyFixture) refuseConnections(t *testing.T) (restore func()) {
 	t.Helper()
 	ctx := context.Background()
 	config := f.db.Config().ConnConfig.Copy()
+	database := pgx.Identifier{config.Database}.Sanitize()
+	name := config.Database
 	config.Database = "postgres"
 	admin, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close(ctx) })
-	exec := func(sql string) {
-		if _, err := admin.Exec(ctx, sql); err != nil {
+	exec := func(sql string, args ...any) {
+		if _, err := admin.Exec(ctx, sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("ALTER DATABASE testdb ALLOW_CONNECTIONS false")
-	exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'testdb'")
-	return func() { exec("ALTER DATABASE testdb ALLOW_CONNECTIONS true") }
+	exec("ALTER DATABASE " + database + " ALLOW_CONNECTIONS false")
+	exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1", name)
+	return func() { exec("ALTER DATABASE " + database + " ALLOW_CONNECTIONS true") }
 }
 
 // A link opened while the database is away is answered 503 and still works afterwards.

@@ -1,7 +1,8 @@
 // Package testmysql starts a MySQL 8.4 server for tests the way a project's
 // MOCO cluster is set up for auth: TLS required, a server certificate from the
 // project's own CA, and an auth_admin login granted only on the auth database.
-// Only test files import it.
+// A server is reset (see reset for what) and handed to the next test, because starting one takes
+// longer than most tests. Only test files import it.
 package testmysql
 
 import (
@@ -14,10 +15,13 @@ import (
 	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,18 +40,133 @@ const (
 	AuthUser     = "auth_admin"
 	// AuthGrants mirrors provisioning's grant to auth_admin on the auth database.
 	AuthGrants = "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES"
+	// unknownThread is MySQL's answer to a KILL of a session that has ended.
+	unknownThread = 1094
 )
+
+// resetLimit bounds emptying a server; one that cannot be emptied is removed.
+const resetLimit = 30 * time.Second
 
 // Server is a running MySQL whose certificate is signed by CAPEM for Host.
 type Server struct {
-	Host  string
-	Port  string
-	CAPEM string
-	id    string
+	Host      string
+	Port      string
+	CAPEM     string
+	id        string
+	container testcontainers.Container
+	frozen    bool
 }
 
-// Start runs the server for the test and stops it afterwards.
+// idle holds the emptied servers. The testcontainers reaper removes them when
+// the test binary ends.
+var idle struct {
+	sync.Mutex
+	servers []*Server
+}
+
+// Start gives the test a server with no auth database and no auth_admin. Two
+// calls in one test give two servers.
 func Start(t *testing.T) *Server {
+	t.Helper()
+	s := take()
+	if s == nil {
+		s = run(t)
+	}
+	// Registered first, so it runs after the test's own cleanups.
+	t.Cleanup(func() { s.release(t) })
+	return s
+}
+
+func take() *Server {
+	idle.Lock()
+	defer idle.Unlock()
+	last := len(idle.servers) - 1
+	if last < 0 {
+		return nil
+	}
+	s := idle.servers[last]
+	idle.servers = idle.servers[:last]
+	return s
+}
+
+func (s *Server) release(t *testing.T) {
+	if !s.frozen {
+		err := s.reset()
+		if err == nil {
+			idle.Lock()
+			defer idle.Unlock()
+			idle.servers = append(idle.servers, s)
+			return
+		}
+		t.Logf("mysql server removed, it could not be emptied: %v", err)
+	}
+	_ = s.container.Terminate(context.Background())
+}
+
+// reset undoes only what the tests here change: the settings offline_mode,
+// read_only and super_read_only, the sessions of root and auth_admin, the auth
+// database and the auth_admin login. Any other setting, database or login a
+// test adds stays on a reused server.
+func (s *Server) reset() error {
+	ctx, cancel := context.WithTimeout(context.Background(), resetLimit)
+	defer cancel()
+	db, err := s.open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	for _, statement := range []string{"SET GLOBAL offline_mode = OFF", "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF"} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	if err := endSessions(ctx, db); err != nil {
+		return err
+	}
+	for _, statement := range []string{"DROP DATABASE IF EXISTS `" + AuthDatabase + "`", "DROP USER IF EXISTS '" + AuthUser + "'@'%'"} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+// endSessions ends every session of root and auth_admin but its own, so that
+// none of them holds a lock. A pool that was never closed can connect again,
+// because the next test uses the same login.
+func endSessions(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	rows, err := conn.QueryContext(ctx, "SELECT id FROM information_schema.processlist WHERE user IN ('root', ?) AND id <> CONNECTION_ID()", AuthUser)
+	if err != nil {
+		return fmt.Errorf("list sessions: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("list sessions: %w", err)
+	}
+	for _, id := range ids {
+		// A session can end between the list and the kill.
+		var gone *mysql.MySQLError
+		if _, err := conn.ExecContext(ctx, "KILL ?", id); err != nil && !(errors.As(err, &gone) && gone.Number == unknownThread) {
+			return fmt.Errorf("end session %d: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// run starts one server.
+func run(t *testing.T) *Server {
 	t.Helper()
 	ctx := context.Background()
 	pki := newPKI(t)
@@ -82,7 +201,6 @@ func Start(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("start mysql: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	host, err := container.Host(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +209,7 @@ func Start(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Server{Host: host, Port: port.Port(), CAPEM: pki.caPEM, id: container.GetContainerID()}
+	return &Server{Host: host, Port: port.Port(), CAPEM: pki.caPEM, id: container.GetContainerID(), container: container}
 }
 
 // Freeze pauses the server for the rest of the test: its connections stay
@@ -101,33 +219,53 @@ func (s *Server) Freeze(t *testing.T) {
 	if out, err := exec.Command("docker", "pause", s.id).CombinedOutput(); err != nil {
 		t.Fatalf("docker pause: %v: %s", err, out)
 	}
+	s.frozen = true
 	t.Cleanup(func() { _ = exec.Command("docker", "unpause", s.id).Run() })
 }
 
 // TLS verifies the server against the test CA and the host name.
 func (s *Server) TLS(t *testing.T) *tls.Config {
 	t.Helper()
+	config, err := s.tlsConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func (s *Server) tlsConfig() (*tls.Config, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(s.CAPEM)) {
-		t.Fatal("test CA does not parse")
+		return nil, errors.New("test CA does not parse")
 	}
-	return &tls.Config{RootCAs: roots, ServerName: s.Host, MinVersion: tls.VersionTLS12}
+	return &tls.Config{RootCAs: roots, ServerName: s.Host, MinVersion: tls.VersionTLS12}, nil
 }
 
 // Root opens the server as root over verified TLS.
 func (s *Server) Root(t *testing.T) *sql.DB {
 	t.Helper()
-	config := mysql.NewConfig()
-	config.User, config.Passwd = "root", rootPassword
-	config.Net, config.Addr = "tcp", net.JoinHostPort(s.Host, s.Port)
-	config.TLS = s.TLS(t)
-	connector, err := mysql.NewConnector(config)
+	db, err := s.open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := sql.OpenDB(connector)
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+func (s *Server) open() (*sql.DB, error) {
+	verify, err := s.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	config := mysql.NewConfig()
+	config.User, config.Passwd = "root", rootPassword
+	config.Net, config.Addr = "tcp", net.JoinHostPort(s.Host, s.Port)
+	config.TLS = verify
+	connector, err := mysql.NewConnector(config)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
 }
 
 // ProvisionAuth creates the auth database and auth_admin as provisioning does
