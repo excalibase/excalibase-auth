@@ -330,7 +330,7 @@ All configuration is via environment variables:
 | `REQUEST_METRICS_ADDRESS` | empty | The one address that listener binds; empty is every interface. A single host names its platform-only network so tenant containers cannot reach it |
 | `REQUEST_METRICS_PORT` | `9465` | That listener's port. It answers only `GET /metrics`; the chart admits only provisioning to it |
 | `REQUEST_METRICS_MAX_PROJECTS` | `1000` | Projects recorded per process; only projects whose vault record resolved are counted |
-| `AUTH_HOOKS_DENY_CIDRS` | — | Comma-separated ranges auth hooks may never reach, on top of every internal range (the platform's own public addresses) |
+| `AUTH_HOOKS_DENY_CIDRS` | — | Comma-separated ranges auth hooks may never reach, on top of every internal range (the platform's own public addresses); the chart's value is `hooks.denyCIDRs` |
 | `AUTH_HOOKS_CA_FILE` | — | PEM bundle of extra roots hook servers may be verified against |
 | `AUTH_SITE_URL` | — | Base URL used for the links in verification and reset emails when the project does not give its own |
 | `AUTH_AUD_PREFIX` | `excalibase:` | Prefix of the token `aud` claim, followed by the project |

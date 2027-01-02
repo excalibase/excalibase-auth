@@ -28,3 +28,12 @@ WARNING: more than one replica but rateLimit.sharedStore is not set, so every
 rate limit is counted per pod and a client gets N x each budget. Set
 rateLimit.sharedStore.existingSecret (see docs/rate-limit-keys.md).
 {{- end }}
+{{- $denied := (.Values.hooks).denyCIDRs }}
+{{- range .Values.extraEnv }}
+{{- if eq "AUTH_HOOKS_DENY_CIDRS" (.name | toString) }}{{ $denied = or .value .valueFrom }}{{ end }}
+{{- end }}
+{{- if not $denied }}
+
+NOTE: AUTH_HOOKS_DENY_CIDRS is empty. hooks.denyCIDRs takes the address ranges
+that auth hooks may not call (see values.yaml).
+{{- end }}
