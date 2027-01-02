@@ -12,6 +12,7 @@ const (
 
 	restoring   = "restoring"
 	unavailable = "unavailable"
+	paused      = "paused"
 
 	restoringRetrySeconds = 30
 )
@@ -20,6 +21,7 @@ const (
 const (
 	RestoringMessage   = "the project is being restored, try again shortly"
 	UnavailableMessage = "the project is unavailable"
+	PausedMessage      = "the project is paused"
 )
 
 // Down is a project provisioning marked as down.
@@ -33,8 +35,11 @@ func (d *Down) Error() string { return "project is down: " + d.state }
 
 // Message is what to tell the project's users.
 func (d *Down) Message() string {
-	if d.state == restoring {
+	switch d.state {
+	case restoring:
 		return RestoringMessage
+	case paused:
+		return PausedMessage
 	}
 	return UnavailableMessage
 }
@@ -50,6 +55,10 @@ func RetrySeconds(message string) int {
 
 // From reads the mark on a provisioning answer; false for an unmarked one.
 func From(response *http.Response) (*Down, bool) {
+	// The vault's answer for the database login of a paused project.
+	if response.StatusCode == http.StatusLocked {
+		return &Down{state: paused}, true
+	}
 	state := response.Header.Get(stateHeader)
 	if response.StatusCode != http.StatusNotFound || state != restoring && state != unavailable {
 		return nil, false

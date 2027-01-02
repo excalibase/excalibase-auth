@@ -62,7 +62,7 @@ func setRetryAfter(w http.ResponseWriter) {
 // restore takes longer, and nothing is promised of a stopped one.
 func setRetryAfterFor(w http.ResponseWriter, message string) {
 	switch message {
-	case projectstate.UnavailableMessage:
+	case projectstate.UnavailableMessage, projectstate.PausedMessage:
 	case projectstate.RestoringMessage:
 		w.Header().Set("Retry-After", strconv.Itoa(projectstate.RetrySeconds(message)))
 	default:
