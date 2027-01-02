@@ -150,6 +150,14 @@ readinessProbe:
   failureThreshold: 3
 
 # ---------------------------------------------------------------------------
+# Auth hooks
+# ---------------------------------------------------------------------------
+hooks:
+  # Comma-separated CIDRs a hook may never call, on top of every internal
+  # range: this platform's own public addresses, 203.0.113.7/32 for example.
+  denyCIDRs: ""
+
+# ---------------------------------------------------------------------------
 # Extra env vars (passed directly to the container)
 # ---------------------------------------------------------------------------
 extraEnv: []

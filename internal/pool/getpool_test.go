@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 
+	"github.com/excalibase/auth/internal/store"
 	"github.com/excalibase/auth/internal/store/pgstore"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,5 +14,5 @@ func getPool(mgr *Manager, ctx context.Context, orgSlug, projectID string) (*pgx
 	if err != nil {
 		return nil, err
 	}
-	return opened.(*pgstore.Store).Pool(), nil
+	return opened.(store.AddressGuard).Store.(*pgstore.Store).Pool(), nil
 }

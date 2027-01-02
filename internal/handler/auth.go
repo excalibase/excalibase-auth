@@ -450,7 +450,7 @@ func decodeRegisterRequest(w http.ResponseWriter, r *http.Request) (domain.Regis
 		httpError(w, errEmailAndNameRequired.Error(), 400)
 		return req, false
 	}
-	if !validAddress(req.Email) {
+	if !validAddress(req.Email) || !store.PlainAddress(req.Email) {
 		httpError(w, errInvalidEmail.Error(), 400)
 		return req, false
 	}

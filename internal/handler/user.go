@@ -198,7 +198,7 @@ func (u *userUpdate) validate() (string, error) {
 	}
 	if req.Email != nil {
 		u.email = strings.TrimSpace(*req.Email)
-		if !validAddress(u.email) || !asciiOnly(u.email) {
+		if !validAddress(u.email) || !asciiOnly(u.email) || !store.PlainAddress(u.email) {
 			return errInvalidEmail.Error(), errInvalidEmail
 		}
 	}

@@ -265,6 +265,8 @@ func (h *AuthHandler) signInIdentity(ctx context.Context, db store.Store, projec
 	switch {
 	case errors.Is(err, store.ErrSignupsDisabled):
 		return store.Account{}, 0, codeSignupDisabled
+	case errors.Is(err, store.ErrInvalidAddress):
+		return store.Account{}, 0, codeInvalidEmail
 	case errors.Is(err, store.ErrAccountDisabled):
 		return store.Account{}, 0, codeAccountDisabled
 	case errors.Is(err, store.ErrSessionsNotListed):

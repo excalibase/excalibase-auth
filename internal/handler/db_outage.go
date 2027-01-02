@@ -24,6 +24,9 @@ func storeFailure(err error, status int, message error) (int, error) {
 	if store.IsOutage(err) {
 		return http.StatusServiceUnavailable, errProjectDBUnavailable
 	}
+	if errors.Is(err, store.ErrInvalidAddress) {
+		return http.StatusBadRequest, errInvalidEmail
+	}
 	return status, message
 }
 
