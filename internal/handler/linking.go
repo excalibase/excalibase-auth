@@ -286,7 +286,7 @@ func (h *AuthHandler) StartAddressLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !asciiOnly(req.Email) {
+	if !asciiOnly(req.Email) || !store.PlainAddress(req.Email) {
 		httpError(w, errInvalidEmail.Error(), http.StatusBadRequest)
 		return
 	}

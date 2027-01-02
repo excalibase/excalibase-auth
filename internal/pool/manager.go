@@ -322,7 +322,7 @@ func (m *Manager) openPostgres(ctx context.Context, projectID string, record cre
 			}
 		}
 	}
-	return pgstore.New(pool), nil
+	return store.GuardAddresses(pgstore.New(pool)), nil
 }
 
 // openMySQL reaches the project's auth database over TLS verified against the
@@ -349,7 +349,7 @@ func (m *Manager) openMySQL(ctx context.Context, projectID string, record creden
 	if err != nil {
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
-	return opened, nil
+	return store.GuardAddresses(opened), nil
 }
 
 // ErrNoDatabase is returned for a project created without a database

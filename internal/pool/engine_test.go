@@ -50,7 +50,7 @@ func TestMySQLRecordOpensAMigratedMySQLStoreVerifiedAgainstItsCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetStore: %v", err)
 	}
-	if _, ok := got.(fakeStore); !ok {
+	if guarded, ok := got.(store.AddressGuard); !ok || guarded.Store != (fakeStore{}) {
 		t.Fatalf("store = %T", got)
 	}
 	if strings.Join(steps, ",") != "migrate,open" {
